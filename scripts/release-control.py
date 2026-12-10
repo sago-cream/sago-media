@@ -70,7 +70,16 @@ def candidate():
     return value
 
 
+def require_verified_enabled():
+    try:
+        enabled = cmd("gh", "variable", "get", "VERIFIED_RELEASES_ENABLED", "--json", "value", "--jq", ".value")
+    except subprocess.CalledProcessError:
+        enabled = ""
+    require(enabled == "true", "Verified releases are not enabled. Configure Production and set VERIFIED_RELEASES_ENABLED=true, or use the existing tag workflow.")
+
+
 def prepare(requested):
+    require_verified_enabled()
     require(cmd("git", "status", "--porcelain") == "", "Start with a clean checkout of main")
     require(cmd("git", "rev-parse", "HEAD") == cmd("git", "rev-parse", "origin/main"), "Fetch origin/main and prepare from it")
     releases = json.loads(cmd("gh", "release", "list", "--limit", "100", "--json", "tagName,isDraft,isPrerelease"))
@@ -101,6 +110,7 @@ def prepare(requested):
 
 
 def start():
+    require_verified_enabled()
     c = candidate()
     tag = f"v{c['version']}"
     require(cmd("git", "status", "--porcelain") == "", "Start from a clean main checkout")

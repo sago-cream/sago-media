@@ -1,5 +1,7 @@
 # Sago Media
 
+Optional: use the [verified release workflow](release/README.md) once configured. The existing version-tag publication remains available.
+
 Self-hosted media upload backend for [Sago Drop](https://github.com/sago-cream/sago-drop). It provides device authorization, bounded uploads, image optimization, public share links, and an administration dashboard. Videos are normalized locally by Sago Drop before upload; the server validates and stores them without transcoding.
 
 The former npm CLI and pull-request upload API were removed in v1.0.0. Use [`gh-image`](https://github.com/drogers0/gh-image) or GitHub's editor for pull-request attachments.
@@ -39,7 +41,12 @@ docker build -t sago-media .
 
 ## Release
 
-Use the [verified candidate and publication workflow](release/README.md). It builds and tests the multi-architecture image once, publishes the exact verified digest, and records the source for Sago Cloud deployment.
+After merging a release commit that updates `package.json`, create and push the matching tag. Tagged releases publish the multi-architecture container image.
+
+```bash
+git tag v2.0.0
+git push origin v2.0.0
+```
 
 ## Upgrade from 1.x
 

@@ -1,6 +1,8 @@
 import importlib.util
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -49,6 +51,29 @@ class ReleaseControlTests(unittest.TestCase):
         with patch.object(release, "publish_image"), patch.object(release, "candidate", return_value=self.candidate), patch.object(release, "verify_run", return_value=self.run), patch.object(release, "asset_names", return_value=["app.zip"]), patch.object(release, "NOTES", self.notes), patch.object(release, "cmd", side_effect=self.fake_cmd) as command, patch.dict(os.environ, {"GITHUB_OUTPUT": str(self.output)}):
             release.publish("123", "1", self.dir)
             self.assertTrue(any(call.args[:3] == ("gh", "release", "edit") for call in command.call_args_list))
+
+    def test_disabled_verified_releases_refuse_preparation_and_tagging(self):
+        for command in (release.prepare, release.start):
+            args = (None,) if command == release.prepare else ()
+            with patch.object(release, "cmd", return_value="") as mock:
+                with self.assertRaisesRegex(SystemExit, "not enabled"):
+                    command(*args)
+                mock.assert_called_once_with("gh", "variable", "get", "VERIFIED_RELEASES_ENABLED", "--json", "value", "--jq", ".value")
+
+    def test_legacy_tag_publication_is_only_skipped_for_matching_candidate(self):
+        workflow = (release.ROOT / ".github/workflows/release.yml").read_text()
+        code = workflow.split("python3 - <<'PYTHON'\n", 1)[1].split("          PYTHON", 1)[0]
+        code = "\n".join(line.removeprefix("          ") for line in code.splitlines())
+        marker = self.root / "release" / "candidate.json"
+        marker.parent.mkdir()
+        for version, expected in [(None, "true"), ("1.2.3", "false"), ("1.2.2", "true")]:
+            if version:
+                marker.write_text(json.dumps({"version": version}))
+            self.output.unlink(missing_ok=True)
+            subprocess.run([sys.executable, "-c", code], cwd=self.root,
+                           env={**os.environ, "GITHUB_OUTPUT": str(self.output), "GITHUB_REF_NAME": "v1.2.3"},
+                           check=True, capture_output=True, text=True)
+            self.assertEqual(self.output.read_text(), f"legacy={expected}\n")
 
     def test_publish_exact_bytes(self):
         self.publish()

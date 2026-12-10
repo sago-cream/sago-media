@@ -19,7 +19,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   publish:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && vars.VERIFIED_RELEASES_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: Production

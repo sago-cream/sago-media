@@ -1,6 +1,6 @@
 # Releases
 
-Sago Media has a two-stage image delivery workflow with reviewed notes. Agents handle the release and the existing Sago Cloud rollout.
+The existing tag-triggered publication remains the default. To opt into the two-stage delivery process, configure Production and set the repository Actions variable `VERIFIED_RELEASES_ENABLED=true` before preparing a release. Tags with a matching reviewed candidate manifest are reserved for verified publication even if the variable is later unset. Agents handle the release and the existing Sago Cloud rollout.
 
 1. Run `python3 scripts/release-control.py prepare` from fetched, clean main. It drafts notes and synchronizes VERSION and package.json. Review and merge the preparation PR.
 2. Run `python3 scripts/release-control.py start` from the updated main checkout. It creates an immutable version tag and starts Verified release candidate from that tag. CI checks the workspace, builds a multi-architecture image in GHCR under a candidate-only tag, then smoke-tests both platforms by image digest against an ephemeral store with no production data. A successful run preserves the sealed image.json (version, SHA, digest) and attaches it to a draft release.
