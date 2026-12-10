@@ -39,12 +39,7 @@ docker build -t sago-media .
 
 ## Release
 
-After merging a release commit that updates `package.json`, create and push the matching tag. Tagged releases publish the multi-architecture container image.
-
-```bash
-git tag v2.0.0
-git push origin v2.0.0
-```
+Use the [verified candidate and publication workflow](release/README.md). It builds and tests the multi-architecture image once, publishes the exact verified digest, and records the source for Sago Cloud deployment.
 
 ## Upgrade from 1.x
 
