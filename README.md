@@ -1,5 +1,7 @@
 # Sago Media
 
+Optional: use the [verified release workflow](release/README.md) once configured. The existing version-tag publication remains available.
+
 Self-hosted media upload backend for [Sago Drop](https://github.com/sago-cream/sago-drop). It provides device authorization, bounded uploads, image optimization, public share links, and an administration dashboard. Videos are normalized locally by Sago Drop before upload; the server validates and stores them without transcoding.
 
 The former npm CLI and pull-request upload API were removed in v1.0.0. Use [`gh-image`](https://github.com/drogers0/gh-image) or GitHub's editor for pull-request attachments.
