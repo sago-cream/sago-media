@@ -56,7 +56,11 @@ jobs:
           for platform in linux/amd64 linux/arm64; do
             id=$(docker run -d --platform "$platform" -p 127.0.0.1:3000:3000 --tmpfs /srv/sago-media:uid=10001,gid=10001,mode=0700 -e MEDIA_BASE_URL=https://media.example.test -e MEDIA_PUBLIC_URL=https://media.example.test -e MEDIA_GITHUB_CLIENT_ID=test-client -e MEDIA_GITHUB_CLIENT_SECRET=test-secret -e MEDIA_OWNER_GITHUB_ID=1 "$IMAGE@$DIGEST")
             trap 'docker rm -f "$id" >/dev/null 2>&1 || true' EXIT
-            curl --fail --silent --retry 15 --retry-connrefused --retry-delay 2 --max-time 5 http://127.0.0.1:3000/health
+            # Docker can accept and reset a connection before Bun is listening.
+            if ! curl --fail --silent --show-error --retry 15 --retry-all-errors --retry-delay 2 --max-time 5 http://127.0.0.1:3000/health; then
+              docker logs "$id" >&2
+              exit 1
+            fi
             docker rm -f "$id"
             trap - EXIT
           done
