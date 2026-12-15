@@ -1,4 +1,4 @@
-import { readdirSync, statSync } from "node:fs";
+import { storageSize } from "./storage-size";
 import { basename, join } from "node:path";
 
 import { adminAuthorized, adminMutationAuthorized } from "./auth";
@@ -13,18 +13,7 @@ const dashboardHeaders = {
   "X-Content-Type-Options": "nosniff",
 };
 
-function storedMediaBytes() {
-  let bytes = 0;
-  try {
-    for (const prefix of readdirSync(config.mediaRoot, { withFileTypes: true })) {
-      if (!prefix.isDirectory() || !/^[0-9a-f]{2}$/.test(prefix.name)) continue;
-      for (const file of readdirSync(join(config.mediaRoot, prefix.name), { withFileTypes: true })) {
-        if (file.isFile() && /^[0-9a-f]{64}\.(gif|jpe?g|mp4|png|webm|webp)$/.test(file.name)) bytes += statSync(join(config.mediaRoot, prefix.name, file.name)).size;
-      }
-    }
-  } catch {}
-  return bytes;
-}
+const storedMediaBytes = storageSize(config.mediaRoot);
 
 export async function dashboardPage(request: Request) {
   if (!adminAuthorized(request)) return html(authPage("Sago Media", "Sign in with the owner GitHub account to manage usage and devices.", '<a href="/admin/login">Continue with GitHub</a>'), 401);
@@ -42,7 +31,7 @@ export async function dashboardAsset(pathname: string) {
   return new Response(file, { headers: { "Cache-Control": pathname.startsWith("/admin/assets/") ? "public, max-age=31536000, immutable" : "public, max-age=3600", "X-Content-Type-Options": "nosniff" } });
 }
 
-export function dashboardOverview(request: Request) {
+export async function dashboardOverview(request: Request) {
   if (!adminAuthorized(request)) return json({ error: "unauthorized" }, 401);
   const pending = database.query("SELECT id, device_name, github_login, created_at FROM auth_requests WHERE status = 'pending_approval' ORDER BY created_at").all() as Array<{ id: string; device_name: string; github_login: string; created_at: string }>;
   const credentials = database.query("SELECT id, github_login, device_name, created_at, last_used_at FROM credentials WHERE revoked_at IS NULL ORDER BY created_at DESC").all() as Array<{ id: string; github_login: string; device_name: string; created_at: string; last_used_at: string | null }>;
@@ -68,7 +57,7 @@ export function dashboardOverview(request: Request) {
       todayBytes: today.bytes,
       dailyByteCapacity: config.dailyByteLimit * quotaDevices,
       dailyUploadCapacity: config.dailyUploadLimit * quotaDevices,
-      storedMediaBytes: storedMediaBytes(),
+      storedMediaBytes: await storedMediaBytes(),
     },
     history,
     pending: pending.map((item) => ({ id: item.id, deviceName: item.device_name, githubLogin: item.github_login, createdAt: item.created_at })),
