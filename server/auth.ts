@@ -23,14 +23,19 @@ export function createDeviceRequest(request: Request) {
   const pending = database.query("SELECT COUNT(*) AS count FROM auth_requests").get() as { count: number };
   if (pending.count >= 100) return json({ error: "too many access requests are pending" }, 429);
   return request.json().then((body: { deviceName?: string }) => {
+    if (body == null || (body.deviceName != null && typeof body.deviceName !== "string")) return json({ error: "invalid device request" }, 400);
     const deviceName = normalizedDeviceName((body.deviceName ?? "Unknown device").trim().slice(0, 80));
     if (!deviceName) return json({ error: "deviceName is required" }, 400);
     const id = randomToken(18);
     const secret = randomToken();
     const userCode = randomBytes(4).toString("hex").toUpperCase();
-    database.query("INSERT INTO auth_requests(id, secret_hash, user_code, device_name, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)").run(id, digest(secret), userCode, deviceName, now(), future(15));
+    try {
+      database.query("INSERT INTO auth_requests(id, secret_hash, user_code, device_name, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)").run(id, digest(secret), userCode, deviceName, now(), future(15));
+    } catch {
+      return json({ error: "could not save device request" }, 500);
+    }
     return json({ deviceCode: id, deviceSecret: secret, userCode, verificationUri: `${publicUrl}/activate?code=${userCode}`, expiresIn: 900, interval: 3 }, 201);
-  }).catch(() => json({ error: "invalid JSON" }, 400));
+  }, () => json({ error: "invalid JSON" }, 400));
 }
 
 export function pollDevice(request: Request, id: string) {

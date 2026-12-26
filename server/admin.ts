@@ -33,7 +33,7 @@ export async function dashboardAsset(pathname: string) {
 
 export async function dashboardOverview(request: Request) {
   if (!adminAuthorized(request)) return json({ error: "unauthorized" }, 401);
-  const pending = database.query("SELECT id, device_name, github_login, created_at FROM auth_requests WHERE status = 'pending_approval' ORDER BY created_at").all() as Array<{ id: string; device_name: string; github_login: string; created_at: string }>;
+  const pending = database.query("SELECT id, device_name, github_login, created_at FROM auth_requests WHERE status = 'pending_approval' AND expires_at > ? ORDER BY created_at").all(now()) as Array<{ id: string; device_name: string; github_login: string; created_at: string }>;
   const credentials = database.query("SELECT id, github_login, device_name, created_at, last_used_at FROM credentials WHERE revoked_at IS NULL ORDER BY created_at DESC").all() as Array<{ id: string; github_login: string; device_name: string; created_at: string; last_used_at: string | null }>;
   const historyDates = Array.from({ length: 14 }, (_, index) => new Date(Date.now() - (13 - index) * 86_400_000).toISOString().slice(0, 10));
   const usageRows = database.query("SELECT date, SUM(bytes) AS bytes, SUM(uploads) AS uploads FROM usage WHERE date >= ? GROUP BY date ORDER BY date").all(historyDates[0]) as Array<{ date: string; bytes: number; uploads: number }>;
@@ -73,7 +73,7 @@ export function dashboardMutation(request: Request, pathname: string) {
   if (!adminMutationAuthorized(request)) return json({ error: "cross-origin administration is forbidden" }, 403);
   const approval = /^\/v1\/admin\/requests\/([^/]+)\/(approve|deny)$/.exec(pathname);
   if (approval) {
-    database.query("UPDATE auth_requests SET status = ? WHERE id = ? AND status = 'pending_approval'").run(approval[2] === "approve" ? "approved" : "denied", approval[1]);
+    database.query("UPDATE auth_requests SET status = ? WHERE id = ? AND status = 'pending_approval' AND expires_at > ?").run(approval[2] === "approve" ? "approved" : "denied", approval[1], now());
     return new Response(null, { status: 204 });
   }
   const revocation = /^\/v1\/admin\/credentials\/([^/]+)\/revoke$/.exec(pathname);
@@ -89,7 +89,7 @@ export function legacyDashboardMutation(request: Request, pathname: string) {
   if (!adminMutationAuthorized(request)) return response("Cross-origin administration is forbidden.\n", 403);
   const approval = /^\/admin\/requests\/([^/]+)\/(approve|deny)$/.exec(pathname);
   if (approval) {
-    database.query("UPDATE auth_requests SET status = ? WHERE id = ? AND status = 'pending_approval'").run(approval[2] === "approve" ? "approved" : "denied", approval[1]);
+    database.query("UPDATE auth_requests SET status = ? WHERE id = ? AND status = 'pending_approval' AND expires_at > ?").run(approval[2] === "approve" ? "approved" : "denied", approval[1], now());
     return new Response(null, { status: 303, headers: { Location: "/admin" } });
   }
   const revocation = /^\/admin\/credentials\/([^/]+)\/revoke$/.exec(pathname);
