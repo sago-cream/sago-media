@@ -84,6 +84,10 @@ curl --fail --silent --header "Authorization: Device $device_secret" "http://127
 rotated_counts="$(bun -e 'import { Database } from "bun:sqlite"; const db = new Database(process.argv[1]); const active = db.query("SELECT COUNT(*) AS count FROM credentials WHERE revoked_at IS NULL AND device_key = ?").get("hsi\u0027s macbook air").count; const revoked = db.query("SELECT COUNT(*) AS count FROM credentials WHERE revoked_at IS NOT NULL AND device_key = ?").get("hsi\u0027s macbook air").count; console.log(`${active}:${revoked}`)' "$work_dir/media/.service/media.sqlite")"
 [ "$rotated_counts" = "1:4" ]
 
+# The rollout flag enables /v1/uploads only. The retired PR upload route must stay absent.
+status="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' --data-binary "@$source_file" "http://127.0.0.1:$port/api/upload")"
+[ "$status" = 404 ] || { printf 'Expected retired POST /api/upload to return 404, got %s\n' "$status" >&2; exit 1; }
+
 owner_token='owner-token-abcdefghijklmnopqrstuvwxyz-0123456789'
 owner_digest="$(printf '%s' "$owner_token" | sha256sum | awk '{print $1}')"
 bun -e 'import { Database } from "bun:sqlite"; const db = new Database(process.argv[1]); db.query("INSERT INTO credentials(id, token_hash, github_id, github_login, device_name, device_key, scope, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run("owner", process.argv[2], "1", "owner", "Test Mac", "test mac", "upload:any", new Date().toISOString())' "$work_dir/media/.service/media.sqlite" "$owner_digest"
