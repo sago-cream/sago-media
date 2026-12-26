@@ -75,7 +75,7 @@ jobs:
           PY
           python3 scripts/release-control.py seal "$TAG" assets verified
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --draft --verify-tag --notes-file release/notes.md
+            gh release create "$TAG" --title "$TAG" --draft --verify-tag --notes-file release/notes.md
           fi
           [[ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" == true ]]
           gh release upload "$TAG" assets/image.json --clobber
