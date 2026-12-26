@@ -2,6 +2,7 @@
 set -euo pipefail
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+bun "$repo_root/tests/legacy-upload.ts"
 server="$repo_root/server/index.ts"
 work_dir="$(mktemp -d)"
 server_pid=

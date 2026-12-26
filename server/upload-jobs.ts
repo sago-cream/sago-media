@@ -4,7 +4,7 @@ import { authenticate } from "./auth";
 import { config, stateDirectory } from "./config";
 import { database } from "./database";
 import { json, response } from "./shared";
-import { releaseQuota, reserveQuota } from "./uploads";
+import { hasUploadCapacity, releaseQuota, reserveQuota, runningJobs } from "./uploads";
 
 type Job = {
   id: string; credential_id: string; filename: string; extension: string;
@@ -17,7 +17,6 @@ type Result = { url: string; markdown: string; previewUrl: string | null };
 const root = join(stateDirectory, "upload-jobs");
 const extensions = new Set(["gif", "jpeg", "jpg", "mp4", "png", "webp"]);
 const children = new Set<ReturnType<typeof Bun.spawn>>();
-const running = new Set<Promise<void>>();
 let timer: ReturnType<typeof setInterval> | undefined;
 let stopping = false;
 let lastCleanup = 0;
@@ -176,15 +175,15 @@ function kill(child: ReturnType<typeof Bun.spawn>) {
 
 function drain() {
   if (stopping) return;
-  while (running.size < config.concurrentUploadLimit) {
+  while (hasUploadCapacity()) {
     const job = database.transaction(() => {
       const next = database.query("SELECT * FROM upload_jobs WHERE status = 'queued' ORDER BY created_at LIMIT 1").get() as Job | null;
       if (next) database.query("UPDATE upload_jobs SET status = 'processing', attempts = attempts + 1, updated_at = ? WHERE id = ?").run(Date.now(), next.id);
       return next;
     })();
     if (!job) break;
-    const work = processJob(job).finally(() => { running.delete(work); drain(); });
-    running.add(work);
+    const work = processJob(job).finally(() => { runningJobs.delete(work); drain(); });
+    runningJobs.add(work);
   }
 }
 
@@ -214,5 +213,5 @@ export async function stopUploadWorker() {
   stopping = true;
   clearInterval(timer);
   for (const child of children) kill(child);
-  await Promise.allSettled(running);
+  await Promise.allSettled(runningJobs);
 }
