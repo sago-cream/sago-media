@@ -117,9 +117,7 @@ export function App(): JSX.Element {
                 ) : undefined}
                 <Devices
                     data={data}
-                    onAction={(path) => {
-                        action.mutate(path);
-                    }}
+                    onAction={action.mutate}
                     pendingAction={
                         action.isPending ? action.variables : undefined
                     }

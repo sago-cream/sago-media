@@ -40,10 +40,7 @@ export function Capacity({ data }: CapacityProps): JSX.Element {
                     <span>{bandwidth.toFixed(1)}% used</span>
                     <span>
                         {formatBytes(
-                            Math.max(
-                                0,
-                                stats.dailyByteCapacity - stats.todayBytes
-                            )
+                            stats.dailyByteCapacity - stats.todayBytes
                         )}{' '}
                         remaining
                     </span>

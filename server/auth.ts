@@ -29,8 +29,7 @@ export function createDeviceRequest(request: Request) {
     const secret = randomToken();
     const userCode = randomBytes(4).toString("hex").toUpperCase();
     database.query("INSERT INTO auth_requests(id, secret_hash, user_code, device_name, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)").run(id, digest(secret), userCode, deviceName, now(), future(15));
-    const origin = publicUrl || new URL(request.url).origin;
-    return json({ deviceCode: id, deviceSecret: secret, userCode, verificationUri: `${origin}/activate?code=${userCode}`, expiresIn: 900, interval: 3 }, 201);
+    return json({ deviceCode: id, deviceSecret: secret, userCode, verificationUri: `${publicUrl}/activate?code=${userCode}`, expiresIn: 900, interval: 3 }, 201);
   }).catch(() => json({ error: "invalid JSON" }, 400));
 }
 

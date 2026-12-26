@@ -21,8 +21,7 @@ if ! [[ "$high_watermark" =~ ^[0-9]+$ ]] ||
   [ "$emergency_watermark" -gt 100 ] ||
   [ "$high_watermark" -ge "$emergency_watermark" ] ||
   [ "$low_watermark" -ge "$high_watermark" ] ||
-  [ "$emergency_low_watermark" -ge "$low_watermark" ] ||
-  [ "$emergency_low_watermark" -ge "$emergency_watermark" ]; then
+  [ "$emergency_low_watermark" -ge "$low_watermark" ]; then
   printf 'Media watermarks must satisfy emergency-low < low < high < emergency <= 100.\n' >&2
   exit 1
 fi
