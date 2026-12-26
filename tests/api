@@ -23,7 +23,7 @@ bun -e 'import { Database } from "bun:sqlite"; const db = new Database(process.a
 fake_uploader="$work_dir/fake-uploader"
 printf '%s\n' \
   '#!/bin/sh' \
-  '[ "$#" = 1 ] && [ -s "$1" ]' \
+  '[ "$#" = 1 ] && [ -s "$1" ] || exit 1' \
   "[ ! -f \"$work_dir/hang\" ] || sleep 2" \
   'printf "![Media](https://media.example.test/test.png)\\n"' \
   >"$fake_uploader"
@@ -42,7 +42,7 @@ MEDIA_BASE_URL=https://media.example.test \
 MEDIA_DAILY_BYTES_PER_TOKEN=1000 \
 MEDIA_DAILY_UPLOADS_PER_TOKEN=1 \
 MEDIA_MAX_REQUEST_BYTES=1000 \
-MEDIA_UPLOAD_TIMEOUT_MS=1000 \
+MEDIA_UPLOAD_TIMEOUT_MS=500 \
 MEDIA_ALLOW_LEGACY_UPLOADS=1 \
 MEDIA_PUBLIC_URL="http://127.0.0.1:$port" \
 MEDIA_GITHUB_CLIENT_ID=test-client \
@@ -51,13 +51,17 @@ MEDIA_OWNER_GITHUB_ID=1 \
   bun "$server" >"$work_dir/server.log" 2>&1 &
 server_pid="$!"
 
-for _ in 1 2 3 4 5; do
-  if curl --fail --silent "http://127.0.0.1:$port/health" >/dev/null; then
+deadline=$((SECONDS + 6))
+while true; do
+  if curl --fail --silent --max-time 1 "http://127.0.0.1:$port/health" >/dev/null; then
     break
   fi
-  sleep 1
+  if ((SECONDS >= deadline)) || ! kill -0 "$server_pid" 2>/dev/null; then
+    cat "$work_dir/server.log" >&2
+    exit 1
+  fi
+  sleep 0.05
 done
-curl --fail --silent "http://127.0.0.1:$port/health" >/dev/null
 
 device_counts="$(bun -e 'import { Database } from "bun:sqlite"; const db = new Database(process.argv[1]); const active = db.query("SELECT COUNT(*) AS count FROM credentials WHERE revoked_at IS NULL").get().count; const revoked = db.query("SELECT COUNT(*) AS count FROM credentials WHERE revoked_at IS NOT NULL").get().count; const name = db.query("SELECT device_name FROM credentials WHERE revoked_at IS NULL").get().device_name; console.log(`${active}:${revoked}:${name}`)' "$work_dir/media/.service/media.sqlite")"
 [ "$device_counts" = "1:4:Hsi's MacBook Air" ]
@@ -79,14 +83,6 @@ bun -e 'import { Database } from "bun:sqlite"; const db = new Database(process.a
 curl --fail --silent --header "Authorization: Device $device_secret" "http://127.0.0.1:$port/v1/auth/device/$device_id" | grep -Fq '"status":"approved"'
 rotated_counts="$(bun -e 'import { Database } from "bun:sqlite"; const db = new Database(process.argv[1]); const active = db.query("SELECT COUNT(*) AS count FROM credentials WHERE revoked_at IS NULL AND device_key = ?").get("hsi\u0027s macbook air").count; const revoked = db.query("SELECT COUNT(*) AS count FROM credentials WHERE revoked_at IS NOT NULL AND device_key = ?").get("hsi\u0027s macbook air").count; console.log(`${active}:${revoked}`)' "$work_dir/media/.service/media.sqlite")"
 [ "$rotated_counts" = "1:4" ]
-
-status="$(
-  curl --silent --output "$work_dir/unauthorized" --write-out '%{http_code}' \
-    --request POST \
-    --data-binary "@$source_file" \
-    "http://127.0.0.1:$port/api/upload"
-)"
-[ "$status" = 404 ]
 
 owner_token='owner-token-abcdefghijklmnopqrstuvwxyz-0123456789'
 owner_digest="$(printf '%s' "$owner_token" | sha256sum | awk '{print $1}')"

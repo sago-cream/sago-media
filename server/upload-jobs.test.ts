@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -8,7 +8,7 @@ import { connect } from "node:net";
 
 const directory = mkdtempSync(join(tmpdir(), "sago-jobs-test-"));
 const root = join(directory, "media");
-const delayFile = join(directory, "delay");
+const gate = join(directory, "blocked");
 const callsFile = join(directory, "calls");
 const token = "test-owner-token-abcdefghijklmnopqrstuvwxyz-123456";
 const otherToken = "test-other-token-abcdefghijklmnopqrstuvwxyz-123456";
@@ -28,9 +28,9 @@ async function start() {
     ...Bun.env, PORT: String(port), MEDIA_ROOT: root, MEDIA_UPLOAD_COMMAND: join(directory, "uploader"),
     MEDIA_BASE_URL: "https://media.example.test", MEDIA_PUBLIC_URL: origin,
     MEDIA_GITHUB_CLIENT_ID: "test", MEDIA_GITHUB_CLIENT_SECRET: "test", MEDIA_OWNER_GITHUB_ID: "1",
-    MEDIA_UPLOAD_TIMEOUT_MS: "3000", MEDIA_DAILY_UPLOADS_PER_TOKEN: "20",
+    MEDIA_UPLOAD_TIMEOUT_MS: "1000", MEDIA_MAX_CONCURRENT_UPLOADS: "1", MEDIA_DAILY_UPLOADS_PER_TOKEN: "20",
     MEDIA_DAILY_BYTES_PER_TOKEN: "1000000", MEDIA_MAX_REQUEST_BYTES: "1000000",
-    TEST_DELAY_FILE: delayFile, TEST_CALLS_FILE: callsFile,
+    TEST_GATE: gate, TEST_CALLS_FILE: callsFile,
   }, stdout: "ignore", stderr: "inherit" });
   await waitFor(async () => { try { return (await fetch(origin + "/health")).ok; } catch { return false; } });
 }
@@ -53,14 +53,14 @@ async function terminal(id: string) {
 beforeAll(async () => {
   const socket = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
   port = socket.port!; origin = `http://127.0.0.1:${port}`; socket.stop(true);
-  writeFileSync(delayFile, "0");
   writeFileSync(callsFile, "");
   writeFileSync(join(directory, "uploader"), `#!/usr/bin/env bun
-import {appendFileSync,mkdirSync,readFileSync,writeFileSync} from "node:fs";
+import {appendFileSync,existsSync,mkdirSync,readFileSync,writeFileSync} from "node:fs";
 import {createHash} from "node:crypto";
 const data=readFileSync(process.argv[2]);
 appendFileSync(process.env.TEST_CALLS_FILE,data.toString()+"\\n");
-await Bun.sleep(Number(readFileSync(process.env.TEST_DELAY_FILE,"utf8")));
+const deadline = Date.now() + 5000;
+while (existsSync(process.env.TEST_GATE) && Date.now() < deadline) await Bun.sleep(10);
 if(data.toString()==="fail"){console.error("Invalid test media");process.exit(1);}
 const hash=createHash("sha256").update(data).digest("hex");
 const prefix=hash.slice(0,2);
@@ -74,10 +74,20 @@ console.log("![Media](https://media.example.test/"+prefix+"/"+hash+".png)");
     database.query("INSERT INTO credentials(id,token_hash,github_id,github_login,device_name,device_key,scope,created_at) VALUES (?,?,?,?,?,?,?,?)").run(id, digest(credential), github, id, id, id, "upload:any", new Date().toISOString());
   }
 });
+function ownerUploads() {
+  return database.query("SELECT SUM(uploads) FROM usage WHERE actor = 'owner'").values()[0][0];
+}
+
+beforeEach(() => {
+  rmSync(gate, { force: true });
+  // Preserve a prior charge so an excessive refund is observable in isolation.
+  database.exec("DELETE FROM usage");
+  database.query("INSERT INTO usage(date,actor,bytes,uploads) VALUES (?, 'owner', 1, 1)").run(new Date().toISOString().slice(0, 10));
+});
 afterAll(async () => { await stop(); database?.close(); rmSync(directory, { recursive: true, force: true }); });
 
 test("acknowledges saved input promptly, completes only after storage, and deduplicates retries", async () => {
-  writeFileSync(delayFile, "1500");
+  writeFileSync(gate, "");
   const id = randomUUID(); const body = "success"; const before = Date.now();
   const accepted = await create(body, id);
   expect(accepted.status).toBe(202);
@@ -87,11 +97,12 @@ test("acknowledges saved input promptly, completes only after storage, and dedup
   expect((await create(body, id)).status).toBe(202);
   expect((await create("changed", id)).status).toBe(409);
   expect((await status(id, otherToken)).status).toBe(404);
+  rmSync(gate);
   const result = await terminal(id);
   expect(result.status).toBe("ready");
   expect(readFileSync(join(root, new URL(result.result.url).pathname), "utf8")).toBe(body);
   expect(readFileSync(callsFile, "utf8").split("\n").filter(line => line === body)).toHaveLength(1);
-  expect((database.query("SELECT uploads FROM usage WHERE actor = 'owner'").get() as any).uploads).toBe(1);
+  expect(ownerUploads()).toBe(2);
 });
 
 test("rejects checksum mismatches and releases the original day's quota", async () => {
@@ -99,33 +110,32 @@ test("rejects checksum mismatches and releases the original day's quota", async 
   const result = await fetch(origin + "/v1/upload-jobs", { method: "POST", headers: headers("different", id), body: "body" });
   expect(result.status).toBe(422);
   expect((await terminal(id)).status).toBe("failed");
-  expect((database.query("SELECT uploads FROM usage WHERE actor = 'owner'").get() as any).uploads).toBe(1);
+  expect(ownerUploads()).toBe(1);
 });
 
 test("reports processing failures and deadlines without ever returning ready", async () => {
-  writeFileSync(delayFile, "0");
   const bad = await (await create("fail")).json() as any;
   expect((await terminal(bad.id)).error).toContain("Invalid test media");
-  writeFileSync(delayFile, "6000");
+  writeFileSync(gate, "");
   const slow = await (await create("timeout")).json() as any;
   const result = await terminal(slow.id);
   expect(result.status).toBe("failed");
   expect(result.error).toContain("timed out");
-  expect((database.query("SELECT uploads FROM usage WHERE actor = 'owner'").get() as any).uploads).toBe(1);
+  expect(ownerUploads()).toBe(1);
 });
 
 test("recovers accepted jobs after a server restart without a second upload or quota charge", async () => {
-  writeFileSync(delayFile, "6000");
+  writeFileSync(gate, "");
   const id = randomUUID();
   expect((await create("restart", id)).status).toBe(202);
   await waitFor(() => (database.query("SELECT status FROM upload_jobs WHERE id = ?").get(id) as any).status === "processing");
   await stop();
-  writeFileSync(delayFile, "0");
+  rmSync(gate);
   await start();
   expect((await terminal(id)).status).toBe("ready");
-  expect((database.query("SELECT uploads FROM usage WHERE actor = 'owner'").get() as any).uploads).toBe(2);
+  expect(ownerUploads()).toBe(2);
   expect((await create("restart", id)).status).toBe(202);
-  expect((database.query("SELECT uploads FROM usage WHERE actor = 'owner'").get() as any).uploads).toBe(2);
+  expect(ownerUploads()).toBe(2);
 });
 
 test("old clients receive a readable update instruction before processing any bytes", async () => {
@@ -144,7 +154,7 @@ test("refunds a failed reservation against its original date", async () => {
   })();
   expect((await terminal(id)).status).toBe("failed");
   expect(database.query("SELECT * FROM usage WHERE date = '2000-01-01'").get()).toBeNull();
-  expect((database.query("SELECT uploads FROM usage WHERE actor = 'owner'").get() as any).uploads).toBe(2);
+  expect(ownerUploads()).toBe(1);
 });
 
 test("restarts an interrupted, unacknowledged transfer with the same ID", async () => {
@@ -158,10 +168,10 @@ test("restarts an interrupted, unacknowledged transfer with the same ID", async 
   })();
   await start();
   expect((await status(id)).status).toBe(404);
-  expect((database.query("SELECT uploads FROM usage WHERE actor = 'owner'").get() as any).uploads).toBe(2);
+  expect(ownerUploads()).toBe(1);
   expect((await create(body, id)).status).toBe(202);
   expect((await terminal(id)).status).toBe("ready");
-  expect((database.query("SELECT uploads FROM usage WHERE actor = 'owner'").get() as any).uploads).toBe(3);
+  expect(ownerUploads()).toBe(2);
 });
 
 test("retries a disconnected transfer from the prepared file without a stale reservation", async () => {
@@ -173,8 +183,8 @@ test("retries a disconnected transfer from the prepared file without a stale res
   await waitFor(() => Boolean(database.query("SELECT id FROM upload_jobs WHERE id = ?").get(id)));
   socket.destroy();
   await waitFor(() => !database.query("SELECT id FROM upload_jobs WHERE id = ?").get(id));
-  expect((database.query("SELECT uploads FROM usage WHERE actor = 'owner'").get() as any).uploads).toBe(3);
+  expect(ownerUploads()).toBe(1);
   expect((await create(body, id)).status).toBe(202);
   expect((await terminal(id)).status).toBe("ready");
-  expect((database.query("SELECT uploads FROM usage WHERE actor = 'owner'").get() as any).uploads).toBe(4);
+  expect(ownerUploads()).toBe(2);
 });
