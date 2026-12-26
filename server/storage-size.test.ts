@@ -16,9 +16,11 @@ test("share scans, reuse immutable prefixes, reconcile, and track publishes and 
     const pending = size();
     expect(size()).toBe(pending);
     expect(await pending).toBe(3);
+    const reconcile = storageSize(root, 0);
+    expect(await reconcile()).toBe(3);
     await writeFile(file, "abcdef");
     expect(await size()).toBe(3);
-    expect(await storageSize(root, 0)()).toBe(6);
+    expect(await reconcile()).toBe(6);
     await utimes(path, 1, 1);
     expect(await size()).toBe(6);
     await rm(file);

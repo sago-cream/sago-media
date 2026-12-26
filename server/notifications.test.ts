@@ -39,6 +39,7 @@ describe("access request notifications", () => {
   });
 
   test("stays disabled when no internal endpoint is configured", async () => {
+    let requested = false;
     const sent = await notifyAccessRequest(
       {
         githubLogin: "new-user",
@@ -46,8 +47,13 @@ describe("access request notifications", () => {
         reviewUrl: "https://media.hsichen.dev/admin",
       },
       { url: "", secret: "" },
+      (async () => {
+        requested = true;
+        return new Response(null, { status: 204 });
+      }) as typeof fetch,
     );
 
+    expect(requested).toBe(false);
     expect(sent).toBe(false);
   });
 });
