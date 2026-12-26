@@ -96,11 +96,12 @@ if [ "${MEDIA_LOCK_HELD:-0}" != 1 ]; then
     exec 9>"$media_root/.upload.lock"
     flock 9
   else
-    fallback_lock="$media_root/.upload.lock.d"
-    if ! mkdir -- "$fallback_lock"; then
+    lock_dir="$media_root/.upload.lock.d"
+    if ! mkdir -- "$lock_dir"; then
       printf 'Another media upload or prune is in progress.\n' >&2
       exit 1
     fi
+    fallback_lock="$lock_dir"
   fi
 fi
 
@@ -133,7 +134,7 @@ if [ "$initial_usage" -ge "$emergency_watermark" ]; then
   done < <(media_paths_by_age)
 fi
 
-find "$media_root" -mindepth 1 -type d ! -name .upload.lock.d -empty -delete
+find "$media_root" -mindepth 1 -maxdepth 1 -type d -name '[0-9a-f][0-9a-f]' -empty -delete
 
 if [ "$initial_usage" -ge "$emergency_watermark" ]; then
   if [ "$(used_percent)" -gt "$emergency_low_watermark" ]; then

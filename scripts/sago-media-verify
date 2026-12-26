@@ -16,11 +16,12 @@ if command -v flock >/dev/null 2>&1; then
   exec 9>"$media_root/.upload.lock"
   flock --shared 9
 else
-  fallback_lock="$media_root/.upload.lock.d"
-  if ! mkdir -- "$fallback_lock"; then
+  lock_dir="$media_root/.upload.lock.d"
+  if ! mkdir -- "$lock_dir"; then
     printf 'Another media operation is in progress.\n' >&2
     exit 1
   fi
+  fallback_lock="$lock_dir"
 fi
 
 for media_path in "$media_root"/[0-9a-f][0-9a-f]/*; do
