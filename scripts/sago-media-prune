@@ -8,8 +8,10 @@ low_watermark="${MEDIA_LOW_WATERMARK:-85}"
 emergency_watermark="${MEDIA_EMERGENCY_WATERMARK:-95}"
 emergency_low_watermark="${MEDIA_EMERGENCY_LOW_WATERMARK:-80}"
 fallback_lock=
+manifest=
 
 cleanup() {
+  [ -z "$manifest" ] || rm -f -- "$manifest" || true
   [ -z "$fallback_lock" ] || rmdir -- "$fallback_lock" 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -35,31 +37,13 @@ used_percent() {
   fi
 }
 
-modified_time() {
-  if stat -c %Y -- "$1" >/dev/null 2>&1; then
-    stat -c %Y -- "$1"
-  else
-    stat -f %m -- "$1"
-  fi
-}
-
-digest_for_path() {
-  local filename
-  filename="$(basename -- "$1")"
-  printf '%s\n' "${filename%%.*}"
-}
-
-is_pinned() {
-  [ -f "$media_root/.pins/$(digest_for_path "$1")" ]
-}
-
 is_protected() {
   local media_path="$1"
-  local digest
+  local filename="${media_path##*/}"
+  local digest="${filename%%.*}"
   local reference
 
-  is_pinned "$media_path" && return 0
-  digest="$(digest_for_path "$media_path")"
+  [ -f "$media_root/.pins/$digest" ] && return 0
 
   for reference in "$media_root/.refs/$digest"/*/*/*; do
     [ ! -f "$reference" ] || return 0
@@ -68,27 +52,44 @@ is_protected() {
 }
 
 media_paths_by_age() {
-  local media_path
-  local filename
+  local media_path filename modified
+  local -a batch=()
+  local gnu_stat=0
+  if stat -c %Y -- "$media_root" >/dev/null 2>&1; then gnu_stat=1; fi
 
-  for media_path in "$media_root"/[0-9a-f][0-9a-f]/*; do
-    [ -f "$media_path" ] || continue
-    filename="$(basename -- "$media_path")"
-    [[ "$filename" =~ ^[0-9a-f]{64}\.(gif|jpg|mp4|png|webp)$ ]] || continue
-    printf '%s\t%s\n' "$(modified_time "$media_path")" "$media_path"
-  done | sort -n | cut -f 2-
+  # Keep one global sort so the oldest object can be in any batch.
+  {
+    for media_path in "$media_root"/[0-9a-f][0-9a-f]/*; do
+      [ -f "$media_path" ] || continue
+      filename="${media_path##*/}"
+      [[ "$filename" =~ ^[0-9a-f]{64}\.(gif|jpg|mp4|png|webp)$ ]] || continue
+      if [ "$gnu_stat" = 0 ]; then
+        modified="$(stat -f %m -- "$media_path")" || return 1
+        printf '%s\t%s\n' "$modified" "$media_path"
+        continue
+      fi
+      batch+=("$media_path")
+      if [ "${#batch[@]}" -eq 128 ]; then
+        stat -c $'%Y\t%n' -- "${batch[@]}" || return 1
+        batch=()
+      fi
+    done
+    if [ "${#batch[@]}" -gt 0 ]; then
+      stat -c $'%Y\t%n' -- "${batch[@]}" || return 1
+    fi
+  } | sort -n | cut -f 2-
 }
 
 remove_media() {
   local media_path="$1"
   local reason="$2"
-  local digest
+  local filename="${media_path##*/}"
+  local digest="${filename%%.*}"
 
-  digest="$(digest_for_path "$media_path")"
   rm -f -- "$media_path"
   find "$media_root/.refs/$digest" -type f -delete 2>/dev/null || true
   find "$media_root/.refs/$digest" -depth -type d -empty -delete 2>/dev/null || true
-  printf 'sago-media: evicted %s media %s\n' "$reason" "$(basename -- "$media_path")"
+  printf 'sago-media: evicted %s media %s\n' "$reason" "$filename"
 }
 
 if [ "${MEDIA_LOCK_HELD:-0}" != 1 ]; then
@@ -119,6 +120,9 @@ if [ "$initial_usage" -lt "$high_watermark" ]; then
   exit 0
 fi
 
+# A partial scan must never authorize eviction of a newer object.
+manifest="$(mktemp "${TMPDIR:-/tmp}/media-prune.XXXXXX")"
+media_paths_by_age >"$manifest"
 while IFS= read -r media_path; do
   is_protected "$media_path" && continue
   remove_media "$media_path" normal
@@ -126,10 +130,11 @@ while IFS= read -r media_path; do
   if [ "$current_usage" -le "$low_watermark" ]; then
     break
   fi
-done < <(media_paths_by_age)
+done <"$manifest"
 
 # The last normal eviction may already have satisfied the emergency target.
 if [ "$initial_usage" -ge "$emergency_watermark" ] && [ "$current_usage" -gt "$emergency_low_watermark" ]; then
+  media_paths_by_age >"$manifest"
   while IFS= read -r media_path; do
     [ -f "$media_path" ] || continue
     is_protected "$media_path" && continue
@@ -138,7 +143,7 @@ if [ "$initial_usage" -ge "$emergency_watermark" ] && [ "$current_usage" -gt "$e
     if [ "$current_usage" -le "$emergency_low_watermark" ]; then
       break
     fi
-  done < <(media_paths_by_age)
+  done <"$manifest"
 fi
 
 find "$media_root" -mindepth 1 -maxdepth 1 -type d -name '[0-9a-f][0-9a-f]' -empty -delete
