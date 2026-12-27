@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { config, publicOrigin, publicUrl } from "./config";
-import { cleanExpired, database, deviceKey, normalizedDeviceName } from "./database";
+import { cleanExpired, database } from "./database";
+import { deviceKey, normalizedDeviceName } from "./credential-devices";
 import { notifyAccessRequest } from "./notifications";
 import { authPage, digest, escapeHtml, future, html, json, now, randomToken, response, safeEqual } from "./shared";
 
