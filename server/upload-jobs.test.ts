@@ -143,25 +143,41 @@ test("recovers processing rows after a crash and refunds only the exhausted rese
   // Graceful shutdown requeues work. Seed the durable state left without that cleanup.
   const retry = randomUUID();
   const exhausted = randomUUID();
+  const rotated = randomUUID();
+  const spent = randomUUID();
+  // The current owner token replaced this credential before the worker restarted.
+  const oldToken = randomUUID();
+  database.query(`INSERT INTO credentials
+    (id,token_hash,github_id,github_login,device_name,device_key,scope,created_at,revoked_at)
+    VALUES ('previous',?,'1','owner','owner','owner','upload:any','2000-01-01','2000-01-02')`).run(digest(oldToken));
   const usage = database.query("SELECT date, bytes, uploads FROM usage WHERE actor = 'owner' ORDER BY date");
   const prior = usage.values();
   const staged = (id: string) => join(root, ".service", "upload-jobs", id);
   const insert = database.query(`INSERT INTO upload_jobs
     (id,credential_id,filename,extension,bytes,sha256,quota_date,status,attempts,created_at,updated_at)
-    VALUES (?,'owner','test.png','png',?,?,'2000-01-01','processing',?,?,?)`);
-  for (const [id, body, attempts] of [[retry, "resume", 1], [exhausted, "spent", 3]] as const) {
+    VALUES (?,?,'test.png','png',?,?,'2000-01-01','processing',?,?,?)`);
+  for (const [id, actor, body, attempts] of [
+    [retry, "owner", "resume", 1], [exhausted, "owner", "spent", 3],
+    [rotated, "previous", "rotate", 1], [spent, "previous", "expired", 3],
+  ] as const) {
     mkdirSync(staged(id), { recursive: true });
     writeFileSync(join(staged(id), "input.png"), body);
-    insert.run(id, body.length, digest(body), attempts, Date.now(), Date.now());
+    insert.run(id, actor, body.length, digest(body), attempts, Date.now(), Date.now());
   }
   // The original day also contains an unrelated 100-byte upload.
-  database.exec("INSERT INTO usage(date,actor,bytes,uploads) VALUES ('2000-01-01','owner',111,3)");
+  database.exec("INSERT INTO usage(date,actor,bytes,uploads) VALUES ('2000-01-01','owner',111,3), ('2000-01-01','previous',13,2)");
   await start();
 
   const result = await terminal(retry);
   expect(result.status).toBe("ready");
   expect(readFileSync(join(root, new URL(result.result.url).pathname), "utf8")).toBe("resume");
   expect((await terminal(exhausted)).error).toContain("interrupted repeatedly");
+  expect((await status(rotated, oldToken)).status).toBe(401);
+  const recovered = await terminal(rotated);
+  expect(recovered.status).toBe("ready");
+  expect(await (await create("rotate", rotated)).json()).toEqual(recovered);
+  expect((await terminal(spent)).error).toContain("interrupted repeatedly");
+  expect(database.query("SELECT date, bytes, uploads FROM usage WHERE actor = 'previous'").values()).toEqual([["2000-01-01", 6, 1]]);
   expect(usage.values()).toEqual([["2000-01-01", 106, 2], ...prior]);
   expect(existsSync(staged(retry))).toBe(false);
   expect(existsSync(staged(exhausted))).toBe(false);
