@@ -105,12 +105,16 @@ if [ "${MEDIA_LOCK_HELD:-0}" != 1 ]; then
   fi
 fi
 
-initial_usage="$(used_percent)"
-if ! [[ "$initial_usage" =~ ^[0-9]+$ ]]; then
-  printf 'Could not determine media filesystem usage.\n' >&2
-  exit 1
-fi
+read_usage() {
+  current_usage="$(used_percent)"
+  if ! [[ "$current_usage" =~ ^[0-9]+$ ]]; then
+    printf 'Could not determine media filesystem usage.\n' >&2
+    exit 1
+  fi
+}
 
+read_usage
+initial_usage="$current_usage"
 if [ "$initial_usage" -lt "$high_watermark" ]; then
   exit 0
 fi
@@ -118,17 +122,20 @@ fi
 while IFS= read -r media_path; do
   is_protected "$media_path" && continue
   remove_media "$media_path" normal
-  if [ "$(used_percent)" -le "$low_watermark" ]; then
+  read_usage
+  if [ "$current_usage" -le "$low_watermark" ]; then
     break
   fi
 done < <(media_paths_by_age)
 
-if [ "$initial_usage" -ge "$emergency_watermark" ]; then
+# The last normal eviction may already have satisfied the emergency target.
+if [ "$initial_usage" -ge "$emergency_watermark" ] && [ "$current_usage" -gt "$emergency_low_watermark" ]; then
   while IFS= read -r media_path; do
     [ -f "$media_path" ] || continue
     is_protected "$media_path" && continue
     remove_media "$media_path" emergency
-    if [ "$(used_percent)" -le "$emergency_low_watermark" ]; then
+    read_usage
+    if [ "$current_usage" -le "$emergency_low_watermark" ]; then
       break
     fi
   done < <(media_paths_by_age)
@@ -137,7 +144,8 @@ fi
 find "$media_root" -mindepth 1 -type d ! -name .upload.lock.d -empty -delete
 
 if [ "$initial_usage" -ge "$emergency_watermark" ]; then
-  if [ "$(used_percent)" -gt "$emergency_low_watermark" ]; then
+  read_usage
+  if [ "$current_usage" -gt "$emergency_low_watermark" ]; then
     printf 'Media usage remains above %s%% because no more unprotected media can be removed.\n' \
       "$emergency_low_watermark" >&2
     exit 1
