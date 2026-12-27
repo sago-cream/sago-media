@@ -62,6 +62,48 @@ MEDIA_ROOT="$media" "$pin" "$media/${digest:0:2}/$digest.png" >/dev/null
 MEDIA_ROOT="$media" "$pin" --remove "$media/${digest:0:2}/$digest.png" >/dev/null
 [ ! -e "$media/.pins/$digest" ]
 
+# Report usage from the files still present, independent of how often df is called.
+cat >"$fake_bin/df" <<'EOF'
+#!/usr/bin/env bash
+usage=96
+if [ ! -f "$OLDEST" ]; then usage="$AFTER_FIRST"; fi
+if [ ! -f "$NEWEST" ]; then usage=79; fi
+printf 'Filesystem blocks used available capacity mount\nfixture 100 0 0 %s%% /\n' "$usage"
+EOF
+chmod +x "$fake_bin/df"
+for after_first in 79 80 81; do
+  store="$work/prune-$after_first"
+  mkdir -p "$store/aa" "$store/.pins"
+  paths=()
+  for index in 1 2 3 4; do
+    hash="$(printf 'aa%062d' "$index")"
+    paths+=("$store/aa/$hash.png")
+    touch -t "20260101000$index" "$store/aa/$hash.png"
+  done
+  touch "$store/.pins/$(basename "${paths[0]}" .png)"
+  ref="$store/.refs/$(basename "${paths[1]}" .png)/org/repo"
+  mkdir -p "$ref"
+  touch "$ref/42"
+  PATH="$fake_bin:$PATH" MEDIA_ROOT="$store" MEDIA_USED_PERCENT= \
+    OLDEST="${paths[2]}" NEWEST="${paths[3]}" AFTER_FIRST="$after_first" "$pruner" >/dev/null
+  [ -f "${paths[0]}" ]
+  [ -f "${paths[1]}" ]
+  [ ! -e "${paths[2]}" ]
+  if [ "$after_first" -le 80 ]; then
+    [ -f "${paths[3]}" ] || { echo "Extra eviction at $after_first%" >&2; exit 1; }
+  else
+    [ ! -e "${paths[3]}" ]
+  fi
+done
+
+# With only protected objects left, report pressure instead of evicting them.
+if MEDIA_ROOT="$store" MEDIA_USED_PERCENT=96 "$pruner" 2>"$work/prune-error"; then
+  exit 1
+fi
+grep -q 'no more unprotected media' "$work/prune-error"
+[ -f "${paths[0]}" ]
+[ -f "${paths[1]}" ]
+
 MEDIA_ROOT="$media" "$verify" >/dev/null
 printf corrupted >>"$media/${digest:0:2}/$digest.png"
 if MEDIA_ROOT="$media" "$verify" >/dev/null 2>&1; then
