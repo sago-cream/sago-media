@@ -1,7 +1,6 @@
 :root {
     --ff-body:
         ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-    --ff-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
 
     --fs-label: 0.75rem;
     --fs-body: 0.875rem;

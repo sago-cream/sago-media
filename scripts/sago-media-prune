@@ -21,8 +21,7 @@ if ! [[ "$high_watermark" =~ ^[0-9]+$ ]] ||
   [ "$emergency_watermark" -gt 100 ] ||
   [ "$high_watermark" -ge "$emergency_watermark" ] ||
   [ "$low_watermark" -ge "$high_watermark" ] ||
-  [ "$emergency_low_watermark" -ge "$low_watermark" ] ||
-  [ "$emergency_low_watermark" -ge "$emergency_watermark" ]; then
+  [ "$emergency_low_watermark" -ge "$low_watermark" ]; then
   printf 'Media watermarks must satisfy emergency-low < low < high < emergency <= 100.\n' >&2
   exit 1
 fi
@@ -97,11 +96,12 @@ if [ "${MEDIA_LOCK_HELD:-0}" != 1 ]; then
     exec 9>"$media_root/.upload.lock"
     flock 9
   else
-    fallback_lock="$media_root/.upload.lock.d"
-    if ! mkdir -- "$fallback_lock"; then
+    lock_dir="$media_root/.upload.lock.d"
+    if ! mkdir -- "$lock_dir"; then
       printf 'Another media upload or prune is in progress.\n' >&2
       exit 1
     fi
+    fallback_lock="$lock_dir"
   fi
 fi
 
@@ -141,7 +141,7 @@ if [ "$initial_usage" -ge "$emergency_watermark" ] && [ "$current_usage" -gt "$e
   done < <(media_paths_by_age)
 fi
 
-find "$media_root" -mindepth 1 -type d ! -name .upload.lock.d -empty -delete
+find "$media_root" -mindepth 1 -maxdepth 1 -type d -name '[0-9a-f][0-9a-f]' -empty -delete
 
 if [ "$initial_usage" -ge "$emergency_watermark" ]; then
   read_usage

@@ -84,6 +84,8 @@ if [ "$should_optimize" = 1 ] && [ "${MEDIA_OPTIMIZE:-1}" = 1 ]; then
 fi
 [ "$(file_size "$optimized_path")" -le "$limit" ] || { printf 'Optimized media exceeds the upload limit.\n' >&2; exit 1; }
 
+if [ "$extension" = jpeg ]; then extension=jpg; fi
+
 digest="$(sha256sum -- "$optimized_path" | awk '{print $1}')"
 prefix="${digest:0:2}"
 destination_dir="$media_root/$prefix"
@@ -95,12 +97,13 @@ if command -v flock >/dev/null 2>&1; then
   exec 9>"$media_root/.upload.lock"
   flock 9
 else
-  fallback_lock="$media_root/.upload.lock.d"
-  mkdir -- "$fallback_lock" || { printf 'Another media upload is in progress.\n' >&2; exit 1; }
+  lock_dir="$media_root/.upload.lock.d"
+  mkdir -- "$lock_dir" || { printf 'Another media upload is in progress.\n' >&2; exit 1; }
+  fallback_lock="$lock_dir"
 fi
 
 if command -v "$pruner" >/dev/null 2>&1; then
-  MEDIA_LOCK_HELD=1 "$pruner"
+  MEDIA_LOCK_HELD=1 "$pruner" >&2
 fi
 
 if [ ! -f "$destination" ]; then

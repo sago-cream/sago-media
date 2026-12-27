@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare, seal and verify desktop releases. Runs without signing credentials."""
+"""Prepare, seal and verify Sago Media image releases."""
 import argparse
 import hashlib
 import json
@@ -40,23 +40,14 @@ def version_files(version, update=False):
     for name in CONFIG["versionFiles"]:
         path = ROOT / name
         before = path.read_text()
-        if path.suffix == ".json":
-            data = json.loads(before)
-            require("version" in data, f"Missing version in {name}")
-            if update:
-                data["version"] = version
-                path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
-            else:
-                require(data["version"] == version, f"Version mismatch in {name}")
+        require(path.suffix == ".json", f"Unsupported version file: {name}")
+        data = json.loads(before)
+        require("version" in data, f"Missing version in {name}")
+        if update:
+            data["version"] = version
+            path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
         else:
-            pattern = r'(name = "health-check-system"\nversion = ")[^"]+(")'
-            matches = re.findall(pattern, before)
-            require(len(matches) == 1, f"Unexpected Cargo metadata in {name}")
-            after = re.sub(pattern, lambda m: m[1] + version + m[2], before)
-            if update:
-                path.write_text(after)
-            else:
-                require(after == before, f"Version mismatch in {name}")
+            require(data["version"] == version, f"Version mismatch in {name}")
 
 
 def candidate():
@@ -129,7 +120,7 @@ def start():
             cmd("git", "tag", tag, head)
         cmd("git", "push", "origin", f"refs/tags/{tag}")
     print(cmd("gh", "workflow", "run", "release-candidate.yml", "--ref", tag, "-f", f"tag={tag}"))
-    print(f"Candidate requested for {tag}; monitor the run and resume pending notarization if needed.")
+    print(f"Candidate requested for {tag}; monitor the image build and smoke tests.")
 
 
 def asset_names(tag):

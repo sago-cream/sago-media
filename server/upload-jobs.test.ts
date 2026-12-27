@@ -101,6 +101,10 @@ test("acknowledges saved input promptly, completes only after storage, and dedup
   const result = await terminal(id);
   expect(result.status).toBe("ready");
   expect(readFileSync(join(root, new URL(result.result.url).pathname), "utf8")).toBe(body);
+  rmSync(join(root, new URL(result.result.url).pathname));
+  const polled = await (await status(id)).json();
+  expect(polled).toMatchObject({ status: "failed" });
+  expect(await (await create(body, id)).json()).toEqual(polled);
   expect(readFileSync(callsFile, "utf8").split("\n").filter(line => line === body)).toHaveLength(1);
   expect(ownerUploads()).toBe(2);
 });
@@ -181,7 +185,10 @@ test("retries a disconnected transfer from the prepared file without a stale res
   await new Promise<void>(resolve => socket.once("connect", resolve));
   socket.write(`POST /v1/upload-jobs HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${token}\r\nIdempotency-Key: ${id}\r\nX-Media-Filename: test.png\r\nX-Media-SHA256: ${digest(body)}\r\nContent-Length: 100\r\n\r\nxxx`);
   await waitFor(() => Boolean(database.query("SELECT id FROM upload_jobs WHERE id = ?").get(id)));
+  const duplicate = await create(body, id);
   socket.destroy();
+  expect(duplicate.status).toBe(503);
+  expect(duplicate.headers.get("Retry-After")).toBe("5");
   await waitFor(() => !database.query("SELECT id FROM upload_jobs WHERE id = ?").get(id));
   expect(ownerUploads()).toBe(1);
   expect((await create(body, id)).status).toBe(202);
