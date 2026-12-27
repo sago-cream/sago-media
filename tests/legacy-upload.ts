@@ -33,6 +33,18 @@ try {
   expect((await pending).status).toBe(400);
   expect(database.query("SELECT * FROM usage").get()).toBeNull();
   expect(hasUploadCapacity()).toBe(true);
+
+  // A late failure must not consume yesterday's quota or refund today's uploads.
+  database.exec(`INSERT INTO usage(date,actor,bytes,uploads) VALUES
+    ('2026-01-02','test',100,2), ('2026-01-03','test',900,3)`);
+  const usage = database.query("SELECT date, bytes, uploads FROM usage WHERE actor = 'test' ORDER BY date");
+  const before = usage.values();
+  setSystemTime(new Date("2026-01-02T23:59:59Z"));
+  const crossingMidnight = upload(request());
+  expect(usage.values()).toEqual([["2026-01-02", 102, 3], ["2026-01-03", 900, 3]]);
+  setSystemTime(new Date("2026-01-03T00:00:01Z"));
+  expect((await crossingMidnight).status).toBe(400);
+  expect(usage.values()).toEqual(before);
   database.close();
 } finally {
   rmSync(root, { recursive: true, force: true });
