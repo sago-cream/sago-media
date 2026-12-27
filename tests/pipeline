@@ -109,6 +109,10 @@ cat >"$fake_bin/df" <<'EOF'
 usage=96
 if [ ! -f "$OLDEST" ]; then usage="$AFTER_FIRST"; fi
 if [ ! -f "$NEWEST" ]; then usage=79; fi
+if [ "$usage" = 83 ]; then
+  : >"$LATE_PIN"
+  rm -f -- "$VANISHED"
+fi
 printf 'Filesystem blocks used available capacity mount\nfixture 100 0 0 %s%% /\n' "$usage"
 EOF
 chmod +x "$fake_bin/df"
@@ -144,6 +148,23 @@ fi
 grep -q 'no more unprotected media' "$work/prune-error"
 [ -f "${paths[0]}" ]
 [ -f "${paths[1]}" ]
+
+# A pin can change outside the upload lock between the two passes.
+store="$work/late-pin"
+mkdir -p "$store/aa" "$store/.pins"
+paths=()
+for index in 1 2 3 4; do
+  hash="$(printf 'aa%062d' "$index")"
+  paths+=("$store/aa/$hash.png")
+  touch -t "20260101000$index" "$store/aa/$hash.png"
+done
+PATH="$fake_bin:$PATH" MEDIA_ROOT="$store" MEDIA_USED_PERCENT= \
+  OLDEST="${paths[0]}" NEWEST="${paths[3]}" AFTER_FIRST=83 \
+  LATE_PIN="$store/.pins/$(basename "${paths[1]}" .png)" VANISHED="${paths[2]}" \
+  "$pruner" >"$work/evictions"
+[ -f "${paths[1]}" ]
+[ ! -e "${paths[3]}" ]
+[ "$(wc -l <"$work/evictions")" -eq 2 ]
 
 # The oldest file is in the final partial batch, after 128 newer objects.
 store="$work/batch boundary"

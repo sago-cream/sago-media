@@ -134,7 +134,7 @@ done <"$manifest"
 
 # The last normal eviction may already have satisfied the emergency target.
 if [ "$initial_usage" -ge "$emergency_watermark" ] && [ "$current_usage" -gt "$emergency_low_watermark" ]; then
-  media_paths_by_age >"$manifest"
+  # The upload lock still holds. Recheck existence and protection in the same age order.
   while IFS= read -r media_path; do
     [ -f "$media_path" ] || continue
     is_protected "$media_path" && continue
