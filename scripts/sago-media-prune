@@ -86,8 +86,10 @@ remove_media() {
 
   digest="$(digest_for_path "$media_path")"
   rm -f -- "$media_path"
-  find "$media_root/.refs/$digest" -type f -delete 2>/dev/null || true
-  find "$media_root/.refs/$digest" -depth -type d -empty -delete 2>/dev/null || true
+  local refs="$media_root/.refs/$digest"
+  if [ -e "$refs" ]; then
+    find "$refs" -depth \( -type f -o \( -type d -empty \) \) -delete 2>/dev/null || true
+  fi
   printf 'sago-media: evicted %s media %s\n' "$reason" "$(basename -- "$media_path")"
 }
 
