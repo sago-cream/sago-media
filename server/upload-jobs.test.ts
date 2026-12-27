@@ -178,13 +178,18 @@ test("restarts an interrupted, unacknowledged transfer with the same ID", async 
   expect(ownerUploads()).toBe(2);
 });
 
+async function partialTransfer(id: string, body: string, credential: string) {
+  const socket = connect(port, "127.0.0.1");
+  await new Promise<void>(resolve => socket.once("connect", resolve));
+  socket.write(`POST /v1/upload-jobs HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${credential}\r\nIdempotency-Key: ${id}\r\nX-Media-Filename: test.png\r\nX-Media-SHA256: ${digest(body)}\r\nContent-Length: ${body.length}\r\n\r\nxxx`);
+  await waitFor(() => Boolean(database.query("SELECT id FROM upload_jobs WHERE id = ?").get(id)));
+  return socket;
+}
+
 test("retries a disconnected transfer from the prepared file without a stale reservation", async () => {
   const id = randomUUID();
   const body = "x".repeat(100);
-  const socket = connect(port, "127.0.0.1");
-  await new Promise<void>(resolve => socket.once("connect", resolve));
-  socket.write(`POST /v1/upload-jobs HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${token}\r\nIdempotency-Key: ${id}\r\nX-Media-Filename: test.png\r\nX-Media-SHA256: ${digest(body)}\r\nContent-Length: 100\r\n\r\nxxx`);
-  await waitFor(() => Boolean(database.query("SELECT id FROM upload_jobs WHERE id = ?").get(id)));
+  const socket = await partialTransfer(id, body, token);
   const duplicate = await create(body, id);
   socket.destroy();
   expect(duplicate.status).toBe(503);
@@ -194,4 +199,35 @@ test("retries a disconnected transfer from the prepared file without a stale res
   expect((await create(body, id)).status).toBe(202);
   expect((await terminal(id)).status).toBe("ready");
   expect(ownerUploads()).toBe(2);
+});
+
+test("a replacement credential can retry an interrupted receipt without inheriting its charge", async () => {
+  async function signIn() {
+    const code = randomUUID();
+    database.query(`INSERT INTO auth_requests
+      (id,secret_hash,user_code,device_name,github_id,github_login,status,created_at,expires_at)
+      VALUES (?,?,?,'Desk','3','desk','approved',?,?)`).run(code, digest(code), code, new Date().toISOString(), new Date(Date.now() + 60000).toISOString());
+    const result = await fetch(origin + "/v1/auth/device/" + code, { headers: { Authorization: "Device " + code } });
+    return (await result.json() as { token: string }).token;
+  }
+
+  const id = randomUUID();
+  const body = "rotation";
+  const first = await signIn();
+  const socket = await partialTransfer(id, body, first);
+  const retry = (credential: string) => fetch(origin + "/v1/upload-jobs", { method: "POST", headers: headers(body, id, credential), body });
+  let replacement: string;
+  try {
+    replacement = await signIn();
+    expect((await retry(first)).status).toBe(401);
+    expect((await retry(replacement)).status).toBe(503);
+  } finally { socket.destroy(); }
+
+  await waitFor(() => !database.query("SELECT id FROM upload_jobs WHERE id = ?").get(id));
+  const charges = database.query(`SELECT token_hash, bytes, uploads FROM usage
+    JOIN credentials ON credentials.id = usage.actor WHERE github_id = '3'`);
+  expect(charges.values()).toEqual([]);
+  expect((await retry(replacement)).status).toBe(202);
+  await waitFor(async () => (await (await status(id, replacement)).json() as { status: string }).status === "ready");
+  expect(charges.values()).toEqual([[digest(replacement), body.length, 1]]);
 });
