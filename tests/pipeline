@@ -27,7 +27,7 @@ output="$(MEDIA_ROOT="$media" MEDIA_BASE_URL=https://media.example.test MEDIA_PR
 # Simulate an installation without flock, with the directory lock already owned.
 tools="$work/tools"
 mkdir "$tools" "$media/.upload.lock.d"
-for tool in bash mkdir rmdir realpath tr file stat mktemp rm sha256sum awk install; do
+for tool in bash mkdir rmdir realpath tr file stat mktemp rm sha256sum awk install basename mv; do
   ln -s "$(command -v "$tool")" "$tools/$tool"
 done
 for command_path in "$pruner" "$verify" "$uploader"; do
@@ -38,6 +38,21 @@ for command_path in "$pruner" "$verify" "$uploader"; do
   [ -d "$media/.upload.lock.d" ]
 done
 rmdir "$media/.upload.lock.d"
+
+# The owner must release the fallback lock on success and on errors after acquisition.
+(
+  export PATH="$tools" MEDIA_ROOT="$media" MEDIA_BASE_URL=https://media.example.test
+  export MEDIA_OPTIMIZE=0 MEDIA_USED_PERCENT=0 MEDIA_PRUNE_COMMAND="$pruner"
+  for command_path in "$pruner" "$verify" "$uploader"; do
+    "$command_path" "$source" >/dev/null
+    [ ! -e "$media/.upload.lock.d" ]
+  done
+  if MEDIA_USED_PERCENT=invalid "$uploader" "$source" 2>"$work/error"; then
+    exit 1
+  fi
+  [ ! -e "$media/.upload.lock.d" ]
+)
+grep -q 'Could not determine media filesystem usage' "$work/error"
 
 fake_bin="$work/bin"
 printf '\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9' >"$work/photo.jpeg"
