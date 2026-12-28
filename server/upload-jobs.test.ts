@@ -11,6 +11,7 @@ const root = join(directory, "media");
 const gate = join(directory, "blocked");
 const callsFile = join(directory, "calls");
 const token = "test-owner-token-abcdefghijklmnopqrstuvwxyz-123456";
+const secondDeviceToken = "test-second-device-abcdefghijklmnopqrstuvwxyz-123456";
 const otherToken = "test-other-token-abcdefghijklmnopqrstuvwxyz-123456";
 const digest = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 let process: ReturnType<typeof Bun.spawn>;
@@ -38,8 +39,8 @@ async function stop() { process.kill("SIGTERM"); await process.exited; }
 function headers(body: string, id: string, credential = token) {
   return { Authorization: `Bearer ${credential}`, "Idempotency-Key": id, "X-Media-Filename": "test.png", "X-Media-SHA256": digest(body), "Content-Type": "application/octet-stream" };
 }
-async function create(body: string, id = randomUUID()) {
-  return fetch(origin + "/v1/upload-jobs", { method: "POST", headers: headers(body, id), body });
+async function create(body: string, id = randomUUID(), credential = token) {
+  return fetch(origin + "/v1/upload-jobs", { method: "POST", headers: headers(body, id, credential), body });
 }
 async function status(id: string, credential = token) {
   return fetch(origin + "/v1/upload-jobs/" + id, { headers: { Authorization: `Bearer ${credential}` } });
@@ -70,7 +71,7 @@ console.log("![Media](https://media.example.test/"+prefix+"/"+hash+".png)");
 `, { mode: 0o755 });
   await start();
   database = new Database(join(root, ".service/media.sqlite"));
-  for (const [id, credential, github] of [["owner", token, "1"], ["other", otherToken, "2"]]) {
+  for (const [id, credential, github] of [["owner", token, "1"], ["other", otherToken, "2"], ["second", secondDeviceToken, "1"]]) {
     database.query("INSERT INTO credentials(id,token_hash,github_id,github_login,device_name,device_key,scope,created_at) VALUES (?,?,?,?,?,?,?,?)").run(id, digest(credential), github, id, id, id, "upload:any", new Date().toISOString());
   }
 });
@@ -101,6 +102,17 @@ test("acknowledges saved input promptly, completes only after storage, and dedup
   const result = await terminal(id);
   expect(result.status).toBe("ready");
   expect(readFileSync(join(root, new URL(result.result.url).pathname), "utf8")).toBe(body);
+  expect((await create(body, id, otherToken)).status).toBe(409);
+  const secondPoll = await status(id, secondDeviceToken);
+  expect(secondPoll.status).toBe(200);
+  expect(await secondPoll.json()).toEqual(result);
+  expect(await (await create(body, id, secondDeviceToken)).json()).toEqual(result);
+  rmSync(join(root, new URL(result.result.url).pathname));
+  const polled = await (await status(id)).json();
+  expect(polled).toMatchObject({ status: "failed" });
+  expect(await (await create(body, id)).json()).toEqual(polled);
+  expect(await (await create(body, id, secondDeviceToken)).json()).toEqual(polled);
+  expect(database.query("SELECT * FROM usage WHERE actor = 'second'").get()).toBeNull();
   expect(readFileSync(callsFile, "utf8").split("\n").filter(line => line === body)).toHaveLength(1);
   expect(ownerUploads()).toBe(2);
 });
@@ -190,30 +202,71 @@ test("restarts an interrupted, unacknowledged transfer with the same ID", async 
   await stop();
   const id = randomUUID();
   const body = "partial";
+  const usage = database.query("SELECT date, bytes, uploads FROM usage WHERE actor = 'owner' ORDER BY date");
+  const prior = usage.values();
   database.transaction(() => {
-    const date = new Date().toISOString().slice(0, 10);
-    database.query("UPDATE usage SET uploads = uploads + 1, bytes = bytes + ? WHERE date = ? AND actor = 'owner'").run(body.length, date);
+    const date = "2000-01-01";
+    database.query("INSERT INTO usage(date,actor,bytes,uploads) VALUES (?, 'owner', ?, 2)").run(date, 100 + body.length);
     database.query("INSERT INTO upload_jobs(id,credential_id,filename,extension,bytes,sha256,quota_date,status,created_at,updated_at) VALUES (?,'owner','test.png','png',?,?,?,'receiving',?,?)").run(id, body.length, digest(body), date, Date.now(), Date.now());
   })();
   await start();
   expect((await status(id)).status).toBe(404);
+  expect(usage.values()).toEqual([["2000-01-01", 100, 1], ...prior]);
+  expect((await create(body, id)).status).toBe(202);
+  expect((await terminal(id)).status).toBe("ready");
+  expect(ownerUploads()).toBe(3);
+});
+
+async function partialTransfer(id: string, body: string, credential: string) {
+  const socket = connect(port, "127.0.0.1");
+  await new Promise<void>(resolve => socket.once("connect", resolve));
+  socket.write(`POST /v1/upload-jobs HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${credential}\r\nIdempotency-Key: ${id}\r\nX-Media-Filename: test.png\r\nX-Media-SHA256: ${digest(body)}\r\nContent-Length: ${body.length}\r\n\r\nxxx`);
+  await waitFor(() => Boolean(database.query("SELECT id FROM upload_jobs WHERE id = ?").get(id)));
+  return socket;
+}
+
+test("retries a disconnected transfer from the prepared file without a stale reservation", async () => {
+  const id = randomUUID();
+  const body = "x".repeat(100);
+  const socket = await partialTransfer(id, body, token);
+  const duplicate = await create(body, id);
+  socket.destroy();
+  expect(duplicate.status).toBe(503);
+  expect(duplicate.headers.get("Retry-After")).toBe("5");
+  await waitFor(() => !database.query("SELECT id FROM upload_jobs WHERE id = ?").get(id));
   expect(ownerUploads()).toBe(1);
   expect((await create(body, id)).status).toBe(202);
   expect((await terminal(id)).status).toBe("ready");
   expect(ownerUploads()).toBe(2);
 });
 
-test("retries a disconnected transfer from the prepared file without a stale reservation", async () => {
+test("a replacement credential can retry an interrupted receipt without inheriting its charge", async () => {
+  async function signIn() {
+    const code = randomUUID();
+    database.query(`INSERT INTO auth_requests
+      (id,secret_hash,user_code,device_name,github_id,github_login,status,created_at,expires_at)
+      VALUES (?,?,?,'Desk','3','desk','approved',?,?)`).run(code, digest(code), code, new Date().toISOString(), new Date(Date.now() + 60000).toISOString());
+    const result = await fetch(origin + "/v1/auth/device/" + code, { headers: { Authorization: "Device " + code } });
+    return (await result.json() as { token: string }).token;
+  }
+
   const id = randomUUID();
-  const body = "x".repeat(100);
-  const socket = connect(port, "127.0.0.1");
-  await new Promise<void>(resolve => socket.once("connect", resolve));
-  socket.write(`POST /v1/upload-jobs HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${token}\r\nIdempotency-Key: ${id}\r\nX-Media-Filename: test.png\r\nX-Media-SHA256: ${digest(body)}\r\nContent-Length: 100\r\n\r\nxxx`);
-  await waitFor(() => Boolean(database.query("SELECT id FROM upload_jobs WHERE id = ?").get(id)));
-  socket.destroy();
+  const body = "rotation";
+  const first = await signIn();
+  const socket = await partialTransfer(id, body, first);
+  const retry = (credential: string) => fetch(origin + "/v1/upload-jobs", { method: "POST", headers: headers(body, id, credential), body });
+  let replacement: string;
+  try {
+    replacement = await signIn();
+    expect((await retry(first)).status).toBe(401);
+    expect((await retry(replacement)).status).toBe(503);
+  } finally { socket.destroy(); }
+
   await waitFor(() => !database.query("SELECT id FROM upload_jobs WHERE id = ?").get(id));
-  expect(ownerUploads()).toBe(1);
-  expect((await create(body, id)).status).toBe(202);
-  expect((await terminal(id)).status).toBe("ready");
-  expect(ownerUploads()).toBe(2);
+  const charges = database.query(`SELECT token_hash, bytes, uploads FROM usage
+    JOIN credentials ON credentials.id = usage.actor WHERE github_id = '3'`);
+  expect(charges.values()).toEqual([]);
+  expect((await retry(replacement)).status).toBe(202);
+  await waitFor(async () => (await (await status(id, replacement)).json() as { status: string }).status === "ready");
+  expect(charges.values()).toEqual([[digest(replacement), body.length, 1]]);
 });

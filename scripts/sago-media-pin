@@ -27,6 +27,21 @@ pin_root="$media_root/.pins"
 pin_path="$pin_root/$digest"
 media_path="$media_root/${digest:0:2}/$filename"
 
+busy() {
+  printf 'Media storage is busy. Retry the pin operation.\n' >&2
+  exit 1
+}
+
+# Keep the existence check and pin update atomic with respect to pruning.
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"$media_root/.upload.lock"
+  flock -n 9 || busy
+else
+  lock_dir="$media_root/.upload.lock.d"
+  mkdir -- "$lock_dir" || busy
+  trap 'rmdir -- "$lock_dir"' EXIT
+fi
+
 if [ "$remove" = 1 ]; then
   rm -f -- "$pin_path"
   printf 'Unpinned %s\n' "$digest"
