@@ -8,10 +8,8 @@ low_watermark="${MEDIA_LOW_WATERMARK:-85}"
 emergency_watermark="${MEDIA_EMERGENCY_WATERMARK:-95}"
 emergency_low_watermark="${MEDIA_EMERGENCY_LOW_WATERMARK:-80}"
 fallback_lock=
-manifest=
 
 cleanup() {
-  [ -z "$manifest" ] || rm -f -- "$manifest" || true
   [ -z "$fallback_lock" ] || rmdir -- "$fallback_lock" 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -122,9 +120,13 @@ if [ "$initial_usage" -lt "$high_watermark" ]; then
   exit 0
 fi
 
-# A partial scan must never authorize eviction of a newer object.
-manifest="$(mktemp "${TMPDIR:-/tmp}/media-prune.XXXXXX")"
-media_paths_by_age >"$manifest"
+# Finish the scan before deleting anything. Keep the list off disk so the
+# list itself cannot raise usage above a watermark during eviction.
+emit_paths() {
+  if [ -n "$manifest" ]; then printf '%s\n' "$manifest"; fi
+}
+
+manifest="$(media_paths_by_age)"
 while IFS= read -r media_path; do
   is_protected "$media_path" && continue
   remove_media "$media_path" normal
@@ -132,11 +134,12 @@ while IFS= read -r media_path; do
   if [ "$current_usage" -le "$low_watermark" ]; then
     break
   fi
-done <"$manifest"
+done < <(emit_paths)
 
 # The last normal eviction may already have satisfied the emergency target.
 if [ "$initial_usage" -ge "$emergency_watermark" ] && [ "$current_usage" -gt "$emergency_low_watermark" ]; then
-  media_paths_by_age >"$manifest"
+  manifest=
+  manifest="$(media_paths_by_age)"
   while IFS= read -r media_path; do
     [ -f "$media_path" ] || continue
     is_protected "$media_path" && continue
@@ -145,7 +148,7 @@ if [ "$initial_usage" -ge "$emergency_watermark" ] && [ "$current_usage" -gt "$e
     if [ "$current_usage" -le "$emergency_low_watermark" ]; then
       break
     fi
-  done <"$manifest"
+  done < <(emit_paths)
 fi
 
 find "$media_root" -mindepth 1 -maxdepth 1 -type d -name '[0-9a-f][0-9a-f]' -empty -delete
