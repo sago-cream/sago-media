@@ -6,7 +6,7 @@ import { config } from "./config";
 import { database } from "./database";
 import { json, response } from "./shared";
 
-const supportedExtensions = new Set(["gif", "jpeg", "jpg", "mp4", "png", "webp"]);
+export const supportedExtensions: ReadonlySet<string> = new Set(["gif", "jpeg", "jpg", "mp4", "png", "webp"]);
 let activeUploads = 0;
 export const runningJobs = new Set<Promise<void>>();
 

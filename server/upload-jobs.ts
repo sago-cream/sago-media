@@ -4,7 +4,7 @@ import { authenticate } from "./auth";
 import { config, stateDirectory } from "./config";
 import { database } from "./database";
 import { json, response } from "./shared";
-import { hasUploadCapacity, releaseQuota, reserveQuota, runningJobs } from "./uploads";
+import { hasUploadCapacity, releaseQuota, reserveQuota, runningJobs, supportedExtensions } from "./uploads";
 
 type Job = {
   id: string; credential_id: string; filename: string; extension: string;
@@ -15,7 +15,6 @@ type Job = {
 };
 type Result = { url: string; markdown: string; previewUrl: string | null };
 const root = join(stateDirectory, "upload-jobs");
-const extensions = new Set(["gif", "jpeg", "jpg", "mp4", "png", "webp"]);
 const children = new Set<ReturnType<typeof Bun.spawn>>();
 let timer: ReturnType<typeof setInterval> | undefined;
 let stopping = false;
@@ -72,7 +71,7 @@ export async function createUploadJob(request: Request) {
   const bytes = Number(request.headers.get("content-length"));
   const sha256 = request.headers.get("x-media-sha256") ?? "";
   if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(id) || !/^[a-f0-9]{64}$/.test(sha256)) return response("An upload ID and SHA-256 checksum are required.\n", 400);
-  if (!extensions.has(extension) || filename.length > 240) return response("Invalid filename.\n", 400);
+  if (!supportedExtensions.has(extension) || filename.length > 240) return response("Invalid filename.\n", 400);
   if (!Number.isSafeInteger(bytes) || bytes <= 0) return response("Content-Length is required.\n", 411);
   if (bytes > config.requestByteLimit) return response("Upload exceeds the request size limit.\n", 413);
   const existing = row(id);
