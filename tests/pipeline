@@ -37,7 +37,15 @@ for command_path in "$pruner" "$verify" "$uploader"; do
   grep -q 'in progress' "$work/error"
   [ -d "$media/.upload.lock.d" ]
 done
+if PATH="$tools" MEDIA_ROOT="$media" "$pin" "$media/${digest:0:2}/$digest.png" 2>"$work/error"; then
+  exit 1
+fi
+[ ! -e "$media/.pins/$digest" ]
 rmdir "$media/.upload.lock.d"
+PATH="$tools" MEDIA_ROOT="$media" "$pin" "$media/${digest:0:2}/$digest.png" >/dev/null
+[ ! -e "$media/.upload.lock.d" ]
+PATH="$tools" MEDIA_ROOT="$media" "$pin" --remove "$digest.png" >/dev/null
+[ ! -e "$media/.upload.lock.d" ]
 
 # The owner must release the fallback lock on success and on errors after acquisition.
 (
@@ -103,13 +111,30 @@ MEDIA_ROOT="$media" "$pin" "$media/${digest:0:2}/$digest.png" >/dev/null
 MEDIA_ROOT="$media" "$pin" --remove "$media/${digest:0:2}/$digest.png" >/dev/null
 [ ! -e "$media/.pins/$digest" ]
 
+# Invoke the pin command after the protection check, just before unlink.
+target="$video_media/${video_digest:0:2}/$video_digest.mp4"
+cat >"$fake_bin/rm" <<'EOF'
+#!/usr/bin/env bash
+if [ "${!#}" = "$TARGET" ]; then
+  timeout 3 "$PIN_COMMAND" "$TARGET" 9>&- >"$MEDIA_ROOT/pin-result" 2>&1 && exit 1
+fi
+exec "$REAL_RM" "$@"
+EOF
+chmod +x "$fake_bin/rm"
+REAL_RM="$(command -v rm)" PATH="$fake_bin:$PATH" MEDIA_ROOT="$video_media" \
+  TARGET="$target" PIN_COMMAND="$pin" MEDIA_USED_PERCENT=91 "$pruner" >/dev/null
+rm "$fake_bin/rm"
+grep -q 'Retry' "$video_media/pin-result"
+[ ! -e "$target" ]
+[ ! -e "$video_media/.pins/$video_digest" ]
+
 # Report usage from the files still present, independent of how often df is called.
 cat >"$fake_bin/df" <<'EOF'
 #!/usr/bin/env bash
 usage=96
 if [ ! -f "$OLDEST" ]; then usage="$AFTER_FIRST"; fi
 if [ ! -f "$NEWEST" ]; then usage=79; fi
-if [ "$usage" = 83 ]; then
+if [ "$usage" = 83 ] && [ -n "${LATE_PIN:-}" ]; then
   : >"$LATE_PIN"
   rm -f -- "$VANISHED"
 fi
@@ -192,6 +217,71 @@ PATH="$fake_bin:$PATH" MEDIA_ROOT="$store" MEDIA_USED_PERCENT= \
 [ ! -e "$path" ]
 remaining=("$store"/aa/*.png)
 [ "${#remaining[@]}" -eq 128 ]
+
+# Emergency eviction must use the current age order, even for out-of-band changes.
+cat >"$fake_bin/df" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+usage=96
+if [ ! -e "$FIRST" ]; then
+  if [ ! -e "$MEDIA_ROOT/changed" ]; then
+    touch -t 202001010000 "$NEXT"
+    touch "$MEDIA_ROOT/changed"
+  fi
+  usage=83
+  if [ ! -e "$NEXT" ] || [ ! -e "$SPARE" ]; then usage=79; fi
+fi
+printf 'header\nfixture 100 0 0 %s%% /\n' "$usage"
+EOF
+for change in added retimed; do
+  store="$work/$change"
+  mkdir -p "$store/aa"
+  first="$store/aa/$(printf 'aa%062d' 1).png"
+  spare="$store/aa/$(printf 'aa%062d' 2).png"
+  next="$store/aa/$(printf 'aa%062d' 3).png"
+  touch -t 202601010001 "$first"
+  touch -t 202601010002 "$spare"
+  if [ "$change" = retimed ]; then touch -t 202601010003 "$next"; fi
+  PATH="$fake_bin:$PATH" MEDIA_ROOT="$store" MEDIA_USED_PERCENT= \
+    FIRST="$first" SPARE="$spare" NEXT="$next" "$pruner" >"$work/evictions"
+  [ ! -e "$first" ]
+  [ -f "$spare" ]
+  [ ! -e "$next" ]
+  [ "$(wc -l <"$work/evictions")" -eq 2 ]
+done
+
+# Change protection after the first eviction and record every space check.
+store="$work/changing-protection"
+mkdir -p "$store/aa" "$store/.pins"
+for index in 1 2 3 4 5; do
+  hash="$(printf 'aa%062d' "$index")"
+  paths[index]="$store/aa/$hash.png"
+  touch -t "20260101000$index" "${paths[index]}"
+done
+stale="$store/.refs/$(basename "${paths[1]}" .png)"
+mkdir -p "$stale/org/repo"
+touch "$stale/obsolete"
+cat >"$fake_bin/df" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+usage=96
+if [ ! -f "$FIRST" ]; then
+  usage=83
+  touch "$PIN"
+  mkdir -p "$REF"
+  touch "$REF/42"
+fi
+if [ ! -f "$SECOND" ]; then usage=80; fi
+echo "$usage" >>"$MEDIA_ROOT/checks"
+printf 'header\nfixture 100 0 0 %s%% /\n' "$usage"
+EOF
+PATH="$fake_bin:$PATH" MEDIA_ROOT="$store" MEDIA_USED_PERCENT= \
+  FIRST="${paths[1]}" SECOND="${paths[4]}" \
+  PIN="$store/.pins/$(basename "${paths[2]}" .png)" \
+  REF="$store/.refs/$(basename "${paths[3]}" .png)/org/repo" "$pruner" >/dev/null
+[ ! -e "$stale" ]
+[ -f "${paths[2]}" ] && [ -f "${paths[3]}" ] && [ -f "${paths[5]}" ] || exit 1
+[ "$(cat "$store/checks")" = $'96\n83\n80\n80' ]
 
 MEDIA_ROOT="$media" "$verify" >/dev/null
 printf corrupted >>"$media/${digest:0:2}/$digest.png"

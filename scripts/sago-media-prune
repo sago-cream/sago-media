@@ -87,8 +87,10 @@ remove_media() {
   local digest="${filename%%.*}"
 
   rm -f -- "$media_path"
-  find "$media_root/.refs/$digest" -type f -delete 2>/dev/null || true
-  find "$media_root/.refs/$digest" -depth -type d -empty -delete 2>/dev/null || true
+  local refs="$media_root/.refs/$digest"
+  if [ -e "$refs" ]; then
+    find "$refs" -depth \( -type f -o \( -type d -empty \) \) -delete 2>/dev/null || true
+  fi
   printf 'sago-media: evicted %s media %s\n' "$reason" "$filename"
 }
 
@@ -134,7 +136,7 @@ done <"$manifest"
 
 # The last normal eviction may already have satisfied the emergency target.
 if [ "$initial_usage" -ge "$emergency_watermark" ] && [ "$current_usage" -gt "$emergency_low_watermark" ]; then
-  # The upload lock still holds. Recheck existence and protection in the same age order.
+  media_paths_by_age >"$manifest"
   while IFS= read -r media_path; do
     [ -f "$media_path" ] || continue
     is_protected "$media_path" && continue
