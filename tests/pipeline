@@ -37,7 +37,15 @@ for command_path in "$pruner" "$verify" "$uploader"; do
   grep -q 'in progress' "$work/error"
   [ -d "$media/.upload.lock.d" ]
 done
+if PATH="$tools" MEDIA_ROOT="$media" "$pin" "$media/${digest:0:2}/$digest.png" 2>"$work/error"; then
+  exit 1
+fi
+[ ! -e "$media/.pins/$digest" ]
 rmdir "$media/.upload.lock.d"
+PATH="$tools" MEDIA_ROOT="$media" "$pin" "$media/${digest:0:2}/$digest.png" >/dev/null
+[ ! -e "$media/.upload.lock.d" ]
+PATH="$tools" MEDIA_ROOT="$media" "$pin" --remove "$digest.png" >/dev/null
+[ ! -e "$media/.upload.lock.d" ]
 
 # The owner must release the fallback lock on success and on errors after acquisition.
 (
@@ -102,6 +110,23 @@ MEDIA_ROOT="$media" "$pin" "$media/${digest:0:2}/$digest.png" >/dev/null
 [ -f "$media/.pins/$digest" ]
 MEDIA_ROOT="$media" "$pin" --remove "$media/${digest:0:2}/$digest.png" >/dev/null
 [ ! -e "$media/.pins/$digest" ]
+
+# Invoke the pin command after the protection check, just before unlink.
+target="$video_media/${video_digest:0:2}/$video_digest.mp4"
+cat >"$fake_bin/rm" <<'EOF'
+#!/usr/bin/env bash
+if [ "${!#}" = "$TARGET" ]; then
+  timeout 3 "$PIN_COMMAND" "$TARGET" 9>&- >"$MEDIA_ROOT/pin-result" 2>&1 && exit 1
+fi
+exec "$REAL_RM" "$@"
+EOF
+chmod +x "$fake_bin/rm"
+REAL_RM="$(command -v rm)" PATH="$fake_bin:$PATH" MEDIA_ROOT="$video_media" \
+  TARGET="$target" PIN_COMMAND="$pin" MEDIA_USED_PERCENT=91 "$pruner" >/dev/null
+rm "$fake_bin/rm"
+grep -q 'Retry' "$video_media/pin-result"
+[ ! -e "$target" ]
+[ ! -e "$video_media/.pins/$video_digest" ]
 
 # Report usage from the files still present, independent of how often df is called.
 cat >"$fake_bin/df" <<'EOF'
@@ -171,6 +196,39 @@ PATH="$fake_bin:$PATH" MEDIA_ROOT="$store" MEDIA_USED_PERCENT= \
 [ ! -e "$path" ]
 remaining=("$store"/aa/*.png)
 [ "${#remaining[@]}" -eq 128 ]
+
+# Change protection after the first eviction and record every space check.
+store="$work/changing-protection"
+mkdir -p "$store/aa" "$store/.pins"
+for index in 1 2 3 4 5; do
+  hash="$(printf 'aa%062d' "$index")"
+  paths[index]="$store/aa/$hash.png"
+  touch -t "20260101000$index" "${paths[index]}"
+done
+stale="$store/.refs/$(basename "${paths[1]}" .png)"
+mkdir -p "$stale/org/repo"
+touch "$stale/obsolete"
+cat >"$fake_bin/df" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+usage=96
+if [ ! -f "$FIRST" ]; then
+  usage=83
+  touch "$PIN"
+  mkdir -p "$REF"
+  touch "$REF/42"
+fi
+if [ ! -f "$SECOND" ]; then usage=80; fi
+echo "$usage" >>"$MEDIA_ROOT/checks"
+printf 'header\nfixture 100 0 0 %s%% /\n' "$usage"
+EOF
+PATH="$fake_bin:$PATH" MEDIA_ROOT="$store" MEDIA_USED_PERCENT= \
+  FIRST="${paths[1]}" SECOND="${paths[4]}" \
+  PIN="$store/.pins/$(basename "${paths[2]}" .png)" \
+  REF="$store/.refs/$(basename "${paths[3]}" .png)/org/repo" "$pruner" >/dev/null
+[ ! -e "$stale" ]
+[ -f "${paths[2]}" ] && [ -f "${paths[3]}" ] && [ -f "${paths[5]}" ] || exit 1
+[ "$(cat "$store/checks")" = $'96\n83\n80\n80' ]
 
 MEDIA_ROOT="$media" "$verify" >/dev/null
 printf corrupted >>"$media/${digest:0:2}/$digest.png"
