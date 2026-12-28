@@ -136,6 +136,10 @@ if [ -n "${CHECK_TMP:-}" ] && compgen -G "$CHECK_TMP/*" >/dev/null; then exit 1;
 usage=96
 if [ ! -f "$OLDEST" ]; then usage="$AFTER_FIRST"; fi
 if [ ! -f "$NEWEST" ]; then usage=79; fi
+if [ "$usage" = 83 ] && [ -n "${LATE_PIN:-}" ]; then
+  : >"$LATE_PIN"
+  rm -f -- "$VANISHED"
+fi
 printf 'Filesystem blocks used available capacity mount\nfixture 100 0 0 %s%% /\n' "$usage"
 EOF
 chmod +x "$fake_bin/df"
@@ -172,6 +176,23 @@ grep -q 'no more unprotected media' "$work/prune-error"
 [ -f "${paths[0]}" ]
 [ -f "${paths[1]}" ]
 
+# A pin can change outside the upload lock between the two passes.
+store="$work/late-pin"
+mkdir -p "$store/aa" "$store/.pins"
+paths=()
+for index in 1 2 3 4; do
+  hash="$(printf 'aa%062d' "$index")"
+  paths+=("$store/aa/$hash.png")
+  touch -t "20260101000$index" "$store/aa/$hash.png"
+done
+PATH="$fake_bin:$PATH" MEDIA_ROOT="$store" MEDIA_USED_PERCENT= \
+  OLDEST="${paths[0]}" NEWEST="${paths[3]}" AFTER_FIRST=83 \
+  LATE_PIN="$store/.pins/$(basename "${paths[1]}" .png)" VANISHED="${paths[2]}" \
+  "$pruner" >"$work/evictions"
+[ -f "${paths[1]}" ]
+[ ! -e "${paths[3]}" ]
+[ "$(wc -l <"$work/evictions")" -eq 2 ]
+
 # The oldest file is in the final partial batch, after 128 newer objects.
 store="$work/batch boundary"
 mkdir -p "$store/aa"
@@ -200,6 +221,38 @@ PATH="$fake_bin:$PATH" MEDIA_ROOT="$store" MEDIA_USED_PERCENT= \
 [ ! -e "$path" ]
 remaining=("$store"/aa/*.png)
 [ "${#remaining[@]}" -eq 128 ]
+
+# Emergency eviction must use the current age order, even for out-of-band changes.
+cat >"$fake_bin/df" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+usage=96
+if [ ! -e "$FIRST" ]; then
+  if [ ! -e "$MEDIA_ROOT/changed" ]; then
+    touch -t 202001010000 "$NEXT"
+    touch "$MEDIA_ROOT/changed"
+  fi
+  usage=83
+  if [ ! -e "$NEXT" ] || [ ! -e "$SPARE" ]; then usage=79; fi
+fi
+printf 'header\nfixture 100 0 0 %s%% /\n' "$usage"
+EOF
+for change in added retimed; do
+  store="$work/$change"
+  mkdir -p "$store/aa"
+  first="$store/aa/$(printf 'aa%062d' 1).png"
+  spare="$store/aa/$(printf 'aa%062d' 2).png"
+  next="$store/aa/$(printf 'aa%062d' 3).png"
+  touch -t 202601010001 "$first"
+  touch -t 202601010002 "$spare"
+  if [ "$change" = retimed ]; then touch -t 202601010003 "$next"; fi
+  PATH="$fake_bin:$PATH" MEDIA_ROOT="$store" MEDIA_USED_PERCENT= \
+    FIRST="$first" SPARE="$spare" NEXT="$next" "$pruner" >"$work/evictions"
+  [ ! -e "$first" ]
+  [ -f "$spare" ]
+  [ ! -e "$next" ]
+  [ "$(wc -l <"$work/evictions")" -eq 2 ]
+done
 
 # Change protection after the first eviction and record every space check.
 store="$work/changing-protection"
