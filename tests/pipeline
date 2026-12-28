@@ -222,6 +222,50 @@ PATH="$fake_bin:$PATH" MEDIA_ROOT="$store" MEDIA_USED_PERCENT= \
 remaining=("$store"/aa/*.png)
 [ "${#remaining[@]}" -eq 128 ]
 
+# Force the BSD stat interface. The last file sorts first, then two files tie.
+cat >"$fake_bin/stat" <<'EOF'
+#!/usr/bin/env bash
+[[ $# == 4 && $1 == -f && $2 == %m && $3 == -- ]] || exit 1
+if [[ $4 == "$OLDEST" ]]; then
+  echo 100
+elif [[ $4 == "$FAIL_ON_RESCAN" && ! -e "$OLDEST" ]]; then
+  touch "$MEDIA_ROOT/stat-failed"
+  exit 1
+else
+  echo 200
+fi
+EOF
+chmod +x "$fake_bin/stat"
+for scan in complete interrupted; do
+  store="$work/bsd $scan"
+  mkdir -p "$store/aa" "$store/.pins"
+  paths=()
+  for index in 1 2 3 4; do
+    hash="$(printf 'aa%062d' "$index")"
+    paths+=("$store/aa/$hash.png")
+    touch "$store/aa/$hash.png"
+  done
+  touch "$store/.pins/$(basename "${paths[0]}" .png)"
+  fail_path=
+  if [ "$scan" = interrupted ]; then fail_path="${paths[2]}"; fi
+  result=0
+  PATH="$fake_bin:$PATH" MEDIA_ROOT="$store" MEDIA_USED_PERCENT= \
+    OLDEST="${paths[3]}" NEWEST="${paths[1]}" AFTER_FIRST=83 FAIL_ON_RESCAN="$fail_path" \
+    "$pruner" >"$work/evictions" || result=$?
+  [ ! -e "${paths[3]}" ]
+  [ -f "${paths[0]}" ]
+  [ -f "${paths[2]}" ]
+  if [ "$scan" = interrupted ]; then
+    [ "$result" -ne 0 ]
+    [ -f "$store/stat-failed" ]
+    [ -f "${paths[1]}" ]
+  else
+    [ "$result" -eq 0 ]
+    [ ! -e "${paths[1]}" ]
+  fi
+done
+rm "$fake_bin/stat"
+
 # Emergency eviction must use the current age order, even for out-of-band changes.
 cat >"$fake_bin/df" <<'EOF'
 #!/usr/bin/env bash
