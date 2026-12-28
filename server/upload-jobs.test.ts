@@ -95,6 +95,11 @@ test("acknowledges saved input promptly, completes only after storage, and dedup
   expect(Date.now() - before).toBeLessThan(1000);
   expect((await accepted.json() as any).result).toBeUndefined();
   expect((await (await status(id)).json() as any).status).not.toBe("ready");
+  // The uploader records its input before waiting at the storage gate.
+  await waitFor(() => readFileSync(callsFile, "utf8").split("\n").includes(body));
+  const processing = await (await status(id)).json() as { status: string; result?: unknown };
+  expect(processing.status).toBe("processing");
+  expect(processing.result).toBeUndefined();
   expect((await create(body, id)).status).toBe(202);
   expect((await create("changed", id)).status).toBe(409);
   expect((await status(id, otherToken)).status).toBe(404);
