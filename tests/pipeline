@@ -131,6 +131,8 @@ grep -q 'Retry' "$video_media/pin-result"
 # Report usage from the files still present, independent of how often df is called.
 cat >"$fake_bin/df" <<'EOF'
 #!/usr/bin/env bash
+# The candidate list must not consume blocks during a space check.
+if [ -n "${CHECK_TMP:-}" ] && compgen -G "$CHECK_TMP/*" >/dev/null; then exit 1; fi
 usage=96
 if [ ! -f "$OLDEST" ]; then usage="$AFTER_FIRST"; fi
 if [ ! -f "$NEWEST" ]; then usage=79; fi
@@ -169,6 +171,35 @@ fi
 grep -q 'no more unprotected media' "$work/prune-error"
 [ -f "${paths[0]}" ]
 [ -f "${paths[1]}" ]
+
+# The oldest file is in the final partial batch, after 128 newer objects.
+store="$work/batch boundary"
+mkdir -p "$store/aa"
+for ((i=1; i<=129; i++)); do
+  printf -v path '%s/aa/aa%062d.png' "$store" "$i"
+  : >"$path"
+done
+touch -t 202001010000 "$path"
+cat >"$fake_bin/stat" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${!#}" == "$OLDEST" ]]; then exit 1; fi
+exec "$REAL_STAT" "$@"
+EOF
+chmod +x "$fake_bin/stat"
+if REAL_STAT="$(command -v stat)" PATH="$fake_bin:$PATH" MEDIA_ROOT="$store" MEDIA_USED_PERCENT=91 \
+  OLDEST="$path" "$pruner" >/dev/null; then
+  exit 1
+fi
+remaining=("$store"/aa/*.png)
+[ "${#remaining[@]}" -eq 129 ]
+rm "$fake_bin/stat"
+mkdir "$store/tmp"
+TMPDIR="$store/tmp" CHECK_TMP="$store/tmp" \
+PATH="$fake_bin:$PATH" MEDIA_ROOT="$store" MEDIA_USED_PERCENT= \
+  OLDEST="$path" NEWEST="$path" AFTER_FIRST=79 "$pruner" >/dev/null
+[ ! -e "$path" ]
+remaining=("$store"/aa/*.png)
+[ "${#remaining[@]}" -eq 128 ]
 
 # Change protection after the first eviction and record every space check.
 store="$work/changing-protection"
