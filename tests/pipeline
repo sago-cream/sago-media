@@ -18,7 +18,56 @@ output="$(MEDIA_ROOT="$media" MEDIA_BASE_URL=https://media.example.test MEDIA_PR
 [ "$output" = "![Media](https://media.example.test/${digest:0:2}/$digest.png)" ]
 [ -f "$media/${digest:0:2}/$digest.png" ]
 
+# A prune before publication must leave both the response and idle job storage intact.
+mkdir -p "$media/.service/upload-jobs"
+output="$(MEDIA_ROOT="$media" MEDIA_BASE_URL=https://media.example.test MEDIA_PRUNE_COMMAND="$pruner" MEDIA_OPTIMIZE=0 MEDIA_USED_PERCENT=91 "$uploader" "$source")"
+[ "$output" = "![Media](https://media.example.test/${digest:0:2}/$digest.png)" ]
+[ -d "$media/.service/upload-jobs" ]
+
+# Simulate an installation without flock, with the directory lock already owned.
+tools="$work/tools"
+mkdir "$tools" "$media/.upload.lock.d"
+for tool in bash mkdir rmdir realpath tr file stat mktemp rm sha256sum awk install basename mv; do
+  ln -s "$(command -v "$tool")" "$tools/$tool"
+done
+for command_path in "$pruner" "$verify" "$uploader"; do
+  if PATH="$tools" MEDIA_ROOT="$media" MEDIA_BASE_URL=https://media.example.test MEDIA_OPTIMIZE=0 "$command_path" "$source" 2>"$work/error"; then
+    exit 1
+  fi
+  grep -q 'in progress' "$work/error"
+  [ -d "$media/.upload.lock.d" ]
+done
+if PATH="$tools" MEDIA_ROOT="$media" "$pin" "$media/${digest:0:2}/$digest.png" 2>"$work/error"; then
+  exit 1
+fi
+[ ! -e "$media/.pins/$digest" ]
+rmdir "$media/.upload.lock.d"
+PATH="$tools" MEDIA_ROOT="$media" "$pin" "$media/${digest:0:2}/$digest.png" >/dev/null
+[ ! -e "$media/.upload.lock.d" ]
+PATH="$tools" MEDIA_ROOT="$media" "$pin" --remove "$digest.png" >/dev/null
+[ ! -e "$media/.upload.lock.d" ]
+
+# The owner must release the fallback lock on success and on errors after acquisition.
+(
+  export PATH="$tools" MEDIA_ROOT="$media" MEDIA_BASE_URL=https://media.example.test
+  export MEDIA_OPTIMIZE=0 MEDIA_USED_PERCENT=0 MEDIA_PRUNE_COMMAND="$pruner"
+  for command_path in "$pruner" "$verify" "$uploader"; do
+    "$command_path" "$source" >/dev/null
+    [ ! -e "$media/.upload.lock.d" ]
+  done
+  if MEDIA_USED_PERCENT=invalid "$uploader" "$source" 2>"$work/error"; then
+    exit 1
+  fi
+  [ ! -e "$media/.upload.lock.d" ]
+)
+grep -q 'Could not determine media filesystem usage' "$work/error"
+
 fake_bin="$work/bin"
+printf '\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9' >"$work/photo.jpeg"
+jpeg_digest="$(sha256sum "$work/photo.jpeg" | awk '{print $1}')"
+MEDIA_ROOT="$media" MEDIA_BASE_URL=https://media.example.test MEDIA_OPTIMIZE=0 MEDIA_USED_PERCENT=0 "$uploader" "$work/photo.jpeg" >/dev/null
+[ -f "$media/${jpeg_digest:0:2}/$jpeg_digest.jpg" ]
+
 video_source="$work/preview.mp4"
 video_media="$work/video-media"
 install -d "$fake_bin"
@@ -61,6 +110,98 @@ MEDIA_ROOT="$media" "$pin" "$media/${digest:0:2}/$digest.png" >/dev/null
 [ -f "$media/.pins/$digest" ]
 MEDIA_ROOT="$media" "$pin" --remove "$media/${digest:0:2}/$digest.png" >/dev/null
 [ ! -e "$media/.pins/$digest" ]
+
+# Invoke the pin command after the protection check, just before unlink.
+target="$video_media/${video_digest:0:2}/$video_digest.mp4"
+cat >"$fake_bin/rm" <<'EOF'
+#!/usr/bin/env bash
+if [ "${!#}" = "$TARGET" ]; then
+  timeout 3 "$PIN_COMMAND" "$TARGET" 9>&- >"$MEDIA_ROOT/pin-result" 2>&1 && exit 1
+fi
+exec "$REAL_RM" "$@"
+EOF
+chmod +x "$fake_bin/rm"
+REAL_RM="$(command -v rm)" PATH="$fake_bin:$PATH" MEDIA_ROOT="$video_media" \
+  TARGET="$target" PIN_COMMAND="$pin" MEDIA_USED_PERCENT=91 "$pruner" >/dev/null
+rm "$fake_bin/rm"
+grep -q 'Retry' "$video_media/pin-result"
+[ ! -e "$target" ]
+[ ! -e "$video_media/.pins/$video_digest" ]
+
+# Report usage from the files still present, independent of how often df is called.
+cat >"$fake_bin/df" <<'EOF'
+#!/usr/bin/env bash
+usage=96
+if [ ! -f "$OLDEST" ]; then usage="$AFTER_FIRST"; fi
+if [ ! -f "$NEWEST" ]; then usage=79; fi
+printf 'Filesystem blocks used available capacity mount\nfixture 100 0 0 %s%% /\n' "$usage"
+EOF
+chmod +x "$fake_bin/df"
+for after_first in 79 80 81; do
+  store="$work/prune-$after_first"
+  mkdir -p "$store/aa" "$store/.pins"
+  paths=()
+  for index in 1 2 3 4; do
+    hash="$(printf 'aa%062d' "$index")"
+    paths+=("$store/aa/$hash.png")
+    touch -t "20260101000$index" "$store/aa/$hash.png"
+  done
+  touch "$store/.pins/$(basename "${paths[0]}" .png)"
+  ref="$store/.refs/$(basename "${paths[1]}" .png)/org/repo"
+  mkdir -p "$ref"
+  touch "$ref/42"
+  PATH="$fake_bin:$PATH" MEDIA_ROOT="$store" MEDIA_USED_PERCENT= \
+    OLDEST="${paths[2]}" NEWEST="${paths[3]}" AFTER_FIRST="$after_first" "$pruner" >/dev/null
+  [ -f "${paths[0]}" ]
+  [ -f "${paths[1]}" ]
+  [ ! -e "${paths[2]}" ]
+  if [ "$after_first" -le 80 ]; then
+    [ -f "${paths[3]}" ] || { echo "Extra eviction at $after_first%" >&2; exit 1; }
+  else
+    [ ! -e "${paths[3]}" ]
+  fi
+done
+
+# With only protected objects left, report pressure instead of evicting them.
+if MEDIA_ROOT="$store" MEDIA_USED_PERCENT=96 "$pruner" 2>"$work/prune-error"; then
+  exit 1
+fi
+grep -q 'no more unprotected media' "$work/prune-error"
+[ -f "${paths[0]}" ]
+[ -f "${paths[1]}" ]
+
+# Change protection after the first eviction and record every space check.
+store="$work/changing-protection"
+mkdir -p "$store/aa" "$store/.pins"
+for index in 1 2 3 4 5; do
+  hash="$(printf 'aa%062d' "$index")"
+  paths[index]="$store/aa/$hash.png"
+  touch -t "20260101000$index" "${paths[index]}"
+done
+stale="$store/.refs/$(basename "${paths[1]}" .png)"
+mkdir -p "$stale/org/repo"
+touch "$stale/obsolete"
+cat >"$fake_bin/df" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+usage=96
+if [ ! -f "$FIRST" ]; then
+  usage=83
+  touch "$PIN"
+  mkdir -p "$REF"
+  touch "$REF/42"
+fi
+if [ ! -f "$SECOND" ]; then usage=80; fi
+echo "$usage" >>"$MEDIA_ROOT/checks"
+printf 'header\nfixture 100 0 0 %s%% /\n' "$usage"
+EOF
+PATH="$fake_bin:$PATH" MEDIA_ROOT="$store" MEDIA_USED_PERCENT= \
+  FIRST="${paths[1]}" SECOND="${paths[4]}" \
+  PIN="$store/.pins/$(basename "${paths[2]}" .png)" \
+  REF="$store/.refs/$(basename "${paths[3]}" .png)/org/repo" "$pruner" >/dev/null
+[ ! -e "$stale" ]
+[ -f "${paths[2]}" ] && [ -f "${paths[3]}" ] && [ -f "${paths[5]}" ] || exit 1
+[ "$(cat "$store/checks")" = $'96\n83\n80\n80' ]
 
 MEDIA_ROOT="$media" "$verify" >/dev/null
 printf corrupted >>"$media/${digest:0:2}/$digest.png"

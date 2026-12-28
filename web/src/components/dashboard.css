@@ -458,16 +458,8 @@ tbody tr:hover {
     gap: var(--space-8);
     color: var(--clr-text-muted);
 }
-code {
-    padding: var(--space-4) var(--space-8);
-    border-radius: var(--radius-4);
-    background: var(--clr-surface-raised);
-    font: 0.6875rem var(--ff-mono);
-    white-space: nowrap;
-}
 .table-action button {
     opacity: 0;
-    transition-property: opacity, box-shadow, transform;
 }
 tr:hover .table-action button,
 .table-action button:focus-visible {
@@ -591,7 +583,6 @@ tr:hover .table-action button,
 @media (max-width: 600px) {
     .topbar {
         padding: 0 var(--space-16);
-        grid-template-columns: 1fr auto;
     }
     .topbar > span:first-of-type {
         display: none;
@@ -644,8 +635,7 @@ tr:hover .table-action button,
 
 @media (prefers-reduced-motion: reduce) {
     .bar-chart__column span,
-    tbody tr,
-    .table-action button {
+    tbody tr {
         transition-duration: 0ms;
     }
     .skeleton {

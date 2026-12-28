@@ -71,7 +71,9 @@ Jobs are visible only to devices belonging to the same GitHub account.
 
 The in-process worker bounds concurrency and processing duration, recovers jobs
 on restart, and retains terminal results for seven days. Retries with the same
-ID and file do not create a second job or charge quota twice. Failed jobs refund
+ID and file do not create a second job or charge quota twice. While the original
+transfer is still being received, a matching retry returns `503` with `Retry-After`.
+After pruning, retries report the same failed status as polling. Failed jobs refund
 the original reservation, including when processing crosses midnight. An
 interrupted, unacknowledged transfer can be uploaded again with the same ID.
 

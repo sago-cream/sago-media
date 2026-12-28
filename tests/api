@@ -2,6 +2,7 @@
 set -euo pipefail
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+bun "$repo_root/tests/legacy-upload.ts"
 server="$repo_root/server/index.ts"
 work_dir="$(mktemp -d)"
 server_pid=
@@ -109,10 +110,17 @@ session='test-session-abcdefghijklmnopqrstuvwxyz-0123456789'
 session_digest="$(printf '%s' "$session" | sha256sum | awk '{print $1}')"
 bun -e 'import { Database } from "bun:sqlite"; const db = new Database(process.argv[1]); db.query("INSERT INTO sessions(token_hash, github_id, expires_at) VALUES (?, ?, ?)").run(process.argv[2], "1", new Date(Date.now() + 60000).toISOString())' "$work_dir/media/.service/media.sqlite" "$session_digest"
 
+db_path="$work_dir/media/.service/media.sqlite"
+bun -e 'import { Database } from "bun:sqlite"; const db = new Database(process.argv[1]); db.query("INSERT INTO auth_requests(id,secret_hash,user_code,device_name,status,created_at,expires_at) VALUES (?,?,?,?,?,?,?)").run("expired","hash","DEADBEEF","Expired device","pending_approval","2000-01-01","2000-01-02")' "$db_path"
 curl --fail --silent --header "Cookie: media_session=$session" "http://127.0.0.1:$port/v1/admin/overview" >"$work_dir/dashboard"
 grep -Fq '"registeredDevices":3' "$work_dir/dashboard"
 grep -Fq '"storedMediaBytes":0' "$work_dir/dashboard"
 grep -Fq '"history":[' "$work_dir/dashboard"
+grep -Fq '"pending":[]' "$work_dir/dashboard"
+for prefix in /admin /v1/admin; do
+  curl --fail --silent --request POST --header "Cookie: media_session=$session" --header "Origin: http://127.0.0.1:$port" "http://127.0.0.1:$port$prefix/requests/expired/approve" >/dev/null
+done
+bun -e 'import { Database } from "bun:sqlite"; const db = new Database(process.argv[1]); if (db.query("SELECT status FROM auth_requests WHERE id = ?").get("expired")?.status === "approved") process.exit(1)' "$db_path"
 
 status="$(curl --silent --output "$work_dir/cross-origin" --write-out '%{http_code}' --request POST --header "Cookie: media_session=$session" --header 'Origin: https://attacker.example' "http://127.0.0.1:$port/admin/requests/missing/deny")"
 [ "$status" = 403 ]
@@ -122,5 +130,11 @@ status="$(curl --silent --output "$work_dir/same-origin-private" --write-out '%{
 [ "$status" = 303 ]
 status="$(curl --silent --output "$work_dir/cross-origin-private" --write-out '%{http_code}' --request POST --header "Cookie: media_session=$session" --header 'Origin: null' --header 'Sec-Fetch-Site: cross-site' "http://127.0.0.1:$port/admin/requests/missing/deny")"
 [ "$status" = 403 ]
+
+bun -e 'import { Database } from "bun:sqlite"; new Database(process.argv[1]).exec("CREATE TRIGGER reject_insert BEFORE INSERT ON auth_requests BEGIN SELECT RAISE(ABORT, \"fixture failure\"); END")' "$db_path"
+for body in '{' '{"deviceName":42}' '{}'; do
+  status="$(curl --silent --output /dev/null --write-out '%{http_code}' --header 'Content-Type: application/json' --data "$body" "http://127.0.0.1:$port/v1/auth/device")"
+  if [ "$body" = '{}' ]; then [ "$status" = 500 ]; else [ "$status" = 400 ]; fi
+done
 
 printf 'Media API supports device login, bounded uploads, and same-origin administration\n'
