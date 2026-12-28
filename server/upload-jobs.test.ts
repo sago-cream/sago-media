@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect } from "node:net";
@@ -148,6 +148,35 @@ test("recovers accepted jobs after a server restart without a second upload or q
   expect(ownerUploads()).toBe(2);
   expect((await create("restart", id)).status).toBe(202);
   expect(ownerUploads()).toBe(2);
+});
+
+test("recovers processing rows after a crash and refunds only the exhausted reservation", async () => {
+  await stop();
+  // Graceful shutdown requeues work. Seed the durable state left without that cleanup.
+  const retry = randomUUID();
+  const exhausted = randomUUID();
+  const usage = database.query("SELECT date, bytes, uploads FROM usage WHERE actor = 'owner' ORDER BY date");
+  const prior = usage.values();
+  const staged = (id: string) => join(root, ".service", "upload-jobs", id);
+  const insert = database.query(`INSERT INTO upload_jobs
+    (id,credential_id,filename,extension,bytes,sha256,quota_date,status,attempts,created_at,updated_at)
+    VALUES (?,'owner','test.png','png',?,?,'2000-01-01','processing',?,?,?)`);
+  for (const [id, body, attempts] of [[retry, "resume", 1], [exhausted, "spent", 3]] as const) {
+    mkdirSync(staged(id), { recursive: true });
+    writeFileSync(join(staged(id), "input.png"), body);
+    insert.run(id, body.length, digest(body), attempts, Date.now(), Date.now());
+  }
+  // The original day also contains an unrelated 100-byte upload.
+  database.exec("INSERT INTO usage(date,actor,bytes,uploads) VALUES ('2000-01-01','owner',111,3)");
+  await start();
+
+  const result = await terminal(retry);
+  expect(result.status).toBe("ready");
+  expect(readFileSync(join(root, new URL(result.result.url).pathname), "utf8")).toBe("resume");
+  expect((await terminal(exhausted)).error).toContain("interrupted repeatedly");
+  expect(usage.values()).toEqual([["2000-01-01", 106, 2], ...prior]);
+  expect(existsSync(staged(retry))).toBe(false);
+  expect(existsSync(staged(exhausted))).toBe(false);
 });
 
 test("old clients receive a readable update instruction before processing any bytes", async () => {
