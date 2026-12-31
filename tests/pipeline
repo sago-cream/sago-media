@@ -128,6 +128,34 @@ grep -q 'Retry' "$video_media/pin-result"
 [ ! -e "$target" ]
 [ ! -e "$video_media/.pins/$video_digest" ]
 
+# The age manifest is line-delimited. A split root must never turn a pinned
+# object's path into an unrelated eviction in the working directory.
+(
+  cd "$work"
+  store=$'sentinel\nstore'
+  hash="$(printf 'aa%062d' 1)"
+  mkdir -p "$store/aa" "$store/.pins"
+  touch sentinel "$store/aa/$hash.png" "$store/.pins/$hash"
+  result=0
+  MEDIA_ROOT="$store" MEDIA_USED_PERCENT=96 "$pruner" >evictions 2>error || result=$?
+  [ -f sentinel ]
+  [ -f "$store/aa/$hash.png" ]
+  [ ! -s evictions ]
+  [ "$result" -ne 0 ]
+  grep -q MEDIA_ROOT error
+)
+
+# Only validated object names enter the manifest, even with unusual root paths.
+store="$work/"$'space \t[store]\\'
+mkdir -p "$store/aa"
+hash="$(printf 'aa%062d' 1)"
+decoy="$store/aa/$hash.png"$'\nextra'
+touch "$decoy" "$store/aa/$hash.png"
+MEDIA_ROOT="$store" MEDIA_USED_PERCENT=91 "$pruner" >"$work/evictions"
+[ -f "$decoy" ]
+[ ! -e "$store/aa/$hash.png" ]
+[ "$(wc -l <"$work/evictions")" -eq 1 ]
+
 # Report usage from the files still present, independent of how often df is called.
 cat >"$fake_bin/df" <<'EOF'
 #!/usr/bin/env bash
