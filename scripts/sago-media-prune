@@ -3,6 +3,13 @@ set -euo pipefail
 shopt -s nullglob
 
 media_root="${MEDIA_ROOT:-/srv/sago-media}"
+# The sorted manifest uses one path per line. Only the root can contain
+# a newline because shard and object names are restricted below.
+if [[ "$media_root" == *$'\n'* ]]; then
+  printf 'MEDIA_ROOT must not contain a newline.\n' >&2
+  exit 1
+fi
+
 high_watermark="${MEDIA_HIGH_WATERMARK:-90}"
 low_watermark="${MEDIA_LOW_WATERMARK:-85}"
 emergency_watermark="${MEDIA_EMERGENCY_WATERMARK:-95}"
